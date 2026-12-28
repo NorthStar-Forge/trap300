@@ -3,45 +3,377 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>TRAP 300 — Pick a ride. Physics decides.</title>
-    <meta name="description" content="Pick a vehicle. It launches down a Canadian highway into a 300 km/h speed trap. Physics decides if it breaks through." />
+    <title>TRAP 300 — Canadian High-Speed Vehicle Physics Simulator</title>
+    <meta
+      name="description"
+      content="Drive Canadian cars, pickups, loaded B-train semis, and 600 km/h jet streamliners down photorealistic Canadian highways. Real Jolt 240 Hz physics, braking, aero & crashes."
+    />
+    <meta property="og:title" content="TRAP 300 — Pick a ride. Physics decides." />
+    <meta property="og:description" content="200 to 600 km/h Canadian highway speed traps, Braking Zone 0-X-0 challenges, and real Jolt 240 Hz vehicle physics in your browser." />
+    <meta property="og:type" content="website" />
   </head>
   <body>
     <canvas id="scene"></canvas>
 
-    <!-- Placeholder UI: will be replaced by the Juice design direction (AB-55) -->
-    <section id="garage" class="panel">
-      <h1>TRAP 300</h1>
-      <p class="tag">Pick a ride. Physics decides.</p>
-      <p class="rules">The barrier is rated to stop a 1,500 kg car at 300 km/h. Pick a vehicle — everything else is out of your control.</p>
-      <div id="vehicles"></div>
-    </section>
+    <!-- Persistent Top Utility Bar -->
+    <header id="topbar">
+      <div class="brand-pill">
+        <span class="maple-dot"></span>
+        <strong>TRAP 300</strong>
+        <span class="sub-tag">NORTHSTAR FORGE · CANADA</span>
+      </div>
+      <div class="top-controls">
+        <button id="btn-daily" class="chip accent" title="Today's seeded Canadian highway challenge">Daily Challenge</button>
+        <button id="btn-access-pill" class="chip" title="Playtime & account status">15:00 FREE</button>
+        <button id="btn-quality" class="chip" title="Graphics quality preset">GFX: HIGH</button>
+        <button id="btn-audio" class="chip" title="Toggle procedural engine & crash audio">SFX: ON</button>
+        <button id="btn-master-trigger" class="chip subtle" title="Master / Developer Controls (Ctrl+Shift+M)">MASTER</button>
+      </div>
+    </header>
 
-    <div id="loading" class="panel small" hidden>Rolling conditions…</div>
+    <!-- LIVE 3D SHOWROOM GARAGE -->
+    <main id="garage">
+      <!-- Left Rail: Canadian Vehicle Fleet -->
+      <aside class="garage-left glass">
+        <div class="panel-head">
+          <h2>CANADIAN FLEET</h2>
+          <span class="badge-count" id="fleet-count">12 VEHICLES</span>
+        </div>
+        <div class="cat-tabs" id="cat-tabs">
+          <button class="cat-tab active" data-cat="all">All</button>
+          <button class="cat-tab" data-cat="everyday">Cars</button>
+          <button class="cat-tab" data-cat="pickup">Pickups</button>
+          <button class="cat-tab" data-cat="performance">Fast/EV</button>
+          <button class="cat-tab" data-cat="hyper">500–600</button>
+          <button class="cat-tab" data-cat="commercial">Semis</button>
+          <button class="cat-tab" data-cat="canadian">Canada</button>
+        </div>
+        <div id="vehicle-list" class="vehicle-list"></div>
+      </aside>
 
+      <!-- Bottom Center Vehicle Spotlight + Launch CTA -->
+      <section class="garage-center">
+        <div class="spotlight-card glass">
+          <div class="spot-header">
+            <div>
+              <span class="spot-brand" id="spot-brand">BOREAL MOTORS</span>
+              <h1 id="spot-name">Pulse RS Sedan</h1>
+            </div>
+            <div class="spot-vmax">
+              <span id="spot-vmax-num">215</span>
+              <small>EST. KM/H</small>
+            </div>
+          </div>
+          <p id="spot-blurb" class="spot-blurb"></p>
+          <div class="spec-grid">
+            <div class="spec-cell"><span>MASS</span><strong id="spec-mass">1,390 kg</strong></div>
+            <div class="spec-cell"><span>POWER</span><strong id="spec-power">155 kW</strong></div>
+            <div class="spec-cell"><span>DRIVE</span><strong id="spec-drive">FWD</strong></div>
+            <div class="spec-cell"><span>AERO CdA</span><strong id="spec-cda">0.64 m²</strong></div>
+            <div class="spec-cell"><span>TIRE CAP</span><strong id="spec-tire">220 km/h</strong></div>
+            <div class="spec-cell"><span>TRAP RATING</span><strong id="spec-trap">5.21 MJ</strong></div>
+          </div>
+          <div class="launch-row">
+            <button id="btn-launch" class="btn-primary">LAUNCH ON HIGHWAY</button>
+            <button id="btn-toggle-tune" class="btn-secondary">TUNING LAB</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Right Rail: Mode, Speed Tier (200-600), Canadian Highway Biome & Tuning Lab -->
+      <aside class="garage-right glass">
+        <div class="config-block">
+          <h3>GAME MODE</h3>
+          <div class="seg-grid" id="mode-select">
+            <button class="seg active" data-mode="breakthrough">
+              <strong>Trap Run</strong>
+              <small>Drive &amp; break wall</small>
+            </button>
+            <button class="seg" data-mode="braking">
+              <strong>Braking 0-X-0</strong>
+              <small>Clock &amp; stop in time</small>
+            </button>
+            <button class="seg" data-mode="corridor">
+              <strong>Corridor</strong>
+              <small>Traffic, draft &amp; moose</small>
+            </button>
+            <button class="seg" data-mode="classic">
+              <strong>Auto-Launch</strong>
+              <small>Hands-off physics</small>
+            </button>
+          </div>
+        </div>
+
+        <div class="config-block">
+          <h3>SPEED TRAP TIER</h3>
+          <div class="tier-row" id="tier-select">
+            <button class="tier-btn" data-tier="200">200</button>
+            <button class="tier-btn active" data-tier="300">300</button>
+            <button class="tier-btn" data-tier="400">400</button>
+            <button class="tier-btn" data-tier="500">500</button>
+            <button class="tier-btn" data-tier="600">600</button>
+          </div>
+          <p class="tiny-meta" id="tier-meta">Concrete Jersey Wall · 5.21 MJ · 2,500 m approach</p>
+        </div>
+
+        <div class="config-block">
+          <h3>CANADIAN HIGHWAY BIOME</h3>
+          <div class="biome-list" id="biome-select"></div>
+        </div>
+
+        <!-- Collapsible Garage Tuning Lab -->
+        <div class="config-block" id="tuning-panel" hidden>
+          <div class="panel-head">
+            <h3>GARAGE TUNING LAB</h3>
+            <button id="btn-tune-reset" class="link-btn">Reset Stock</button>
+          </div>
+          <div class="tune-field">
+            <label for="tune-power">Powertrain / Forced Induction</label>
+            <select id="tune-power">
+              <option value="stock">Stock Factory</option>
+              <option value="stage1">Stage 1 ECU Tune (+18%)</option>
+              <option value="twinturbo">Twin-Turbo / Big Boost (+50%)</option>
+              <option value="hyperbuild">Hyper-Build Swapped (+115%)</option>
+              <option value="jato">Hyper + JATO Rocket Pods (+18.5 kN!)</option>
+            </select>
+          </div>
+          <div class="tune-field">
+            <label for="tune-tires">Tire Compound &amp; Speed Rating</label>
+            <select id="tune-tires">
+              <option value="allseason">All-Season H-Rated (220 km/h)</option>
+              <option value="winter">Studded Canadian Winter (Snow/Ice King)</option>
+              <option value="semislick">Track Semi-Slick Y (360 km/h)</option>
+              <option value="proto530">Carbon-Belted Vmax (540 km/h)</option>
+              <option value="lsr_solid">Forged Aluminum LSR (650+ km/h)</option>
+            </select>
+          </div>
+          <div class="tune-field">
+            <label for="tune-brakes">Braking &amp; Aero Stop Kit</label>
+            <select id="tune-brakes">
+              <option value="steel">Cast-Iron Steel (Fades &gt;540°C)</option>
+              <option value="carbon">Carbon-Ceramic C/SiC (1,020°C)</option>
+              <option value="airbrake">Carbon + Active Airbrake Wing</option>
+            </select>
+          </div>
+          <div class="tune-field">
+            <label for="tune-aero">Aerodynamics Package</label>
+            <select id="tune-aero">
+              <option value="stock">Factory Body</option>
+              <option value="vmax">Low-Drag Vmax (-18% Drag)</option>
+              <option value="downforce">High-Downforce Wing &amp; Splitter</option>
+            </select>
+          </div>
+          <div class="tune-field">
+            <label for="tune-ballast">Weight / Ballast: <strong id="tune-ballast-val">0 kg</strong></label>
+            <input id="tune-ballast" type="range" min="-200" max="600" step="50" value="0" />
+          </div>
+          <div class="tune-field">
+            <label for="tune-bias">Front Brake Bias: <strong id="tune-bias-val">66%</strong></label>
+            <input id="tune-bias" type="range" min="55" max="78" step="1" value="66" />
+          </div>
+          <div class="tune-toggles">
+            <label class="chk"><input type="checkbox" id="tune-ecm" /> Delete Speed / 105 km/h ECM Limiter</label>
+            <label class="chk"><input type="checkbox" id="tune-manual" /> Manual Shifting (E / Q)</label>
+            <label class="chk" id="tune-btrain-wrap" hidden><input type="checkbox" id="tune-btrain" /> 63.5t Canadian B-Train Load (+27.5t)</label>
+          </div>
+        </div>
+      </aside>
+    </main>
+
+    <!-- F1 BROADCAST DRIVING HUD -->
     <section id="hud" hidden>
-      <div class="hud-top"><span id="hud-vehicle"></span><span id="conditions"></span></div>
-      <div class="hud-speed"><span id="speed">0</span><small>km/h</small></div>
-      <div id="dist"></div>
-      <div id="rate"></div>
-    </section>
+      <!-- Top-Center Radar Trap Strip -->
+      <div class="hud-banner glass">
+        <div class="hud-meta-left">
+          <strong id="hud-vehicle">Vehicle</strong>
+          <span id="hud-conditions">-4°C · Dry · Wind 2.1 m/s</span>
+        </div>
+        <div class="hud-target">
+          <span id="hud-mode-label">TRAP 300</span>
+          <strong id="hud-dist">2,500 m</strong>
+        </div>
+        <div class="hud-meta-right">
+          <span id="hud-cam-pill" class="pill">CAM: CHASE [C]</span>
+          <span id="hud-rate-pill" class="pill warn" hidden>SLOW-MO</span>
+          <button id="btn-hud-garage" class="chip small">GARAGE</button>
+        </div>
+      </div>
 
-    <section id="verdict" class="panel" hidden>
-      <h2 id="v-title"></h2>
-      <p id="v-copy"></p>
-      <dl>
-        <dt>Radar</dt><dd id="v-radar"></dd>
-        <dt>Impact energy</dt><dd id="v-energy"></dd>
-        <dt>Trap rating</dt><dd id="v-rating"></dd>
-      </dl>
-      <p id="v-vehicle" class="muted"></p>
-      <div class="actions">
-        <button id="btn-again">Run again</button>
-        <button id="btn-replay">Replay</button>
-        <button id="btn-share">Copy replay link</button>
-        <button id="btn-garage">Pick another</button>
+      <!-- Dynamic Hazard / Status Toast -->
+      <div id="hud-alert" class="hud-alert" hidden></div>
+
+      <!-- Bottom-Left Live Pedals, G-Force & Keybind Hint -->
+      <div class="hud-left glass">
+        <div class="pedal-bars">
+          <div class="pbar"><label>THR</label><div class="track"><div id="bar-thr" class="fill thr"></div></div></div>
+          <div class="pbar"><label>BRK</label><div class="track"><div id="bar-brk" class="fill brk"></div></div></div>
+          <div class="pbar"><label>ROT</label><div class="track"><div id="bar-rot" class="fill rot"></div></div><span id="val-rot">65°C</span></div>
+        </div>
+        <div class="gforce-row">
+          <span>LONG <strong id="val-lg">0.0g</strong></span>
+          <span>LAT <strong id="val-latg">0.0g</strong></span>
+          <span>AERO <strong id="val-aero">0 kg</strong></span>
+        </div>
+        <div id="hud-keys" class="key-hints">
+          <span><b>W/S</b> Gas/Brake</span>
+          <span><b>A/D</b> Steer</span>
+          <span><b>Space</b> E-Brake/Chute</span>
+          <span><b>Shift</b> Boost/DRS</span>
+          <span><b>J</b> Jake/Airbrake</span>
+          <span><b>B</b> ABS</span>
+          <span><b>N</b> ESC</span>
+          <span><b>C</b> Cam</span>
+          <span><b>T</b> Slow-Mo</span>
+          <span><b>R</b> Reset</span>
+        </div>
+      </div>
+
+      <!-- Bottom-Right F1 Speedometer, Tachometer, Gear & Assists -->
+      <div class="hud-right glass">
+        <div class="rpm-bar-wrap"><div id="rpm-fill" class="rpm-fill"></div></div>
+        <div class="speed-cluster">
+          <div class="gear-box" id="hud-gear">1</div>
+          <div class="speed-readout">
+            <span id="hud-speed">0</span>
+            <small>KM/H</small>
+          </div>
+          <div class="rpm-text">
+            <span id="hud-rpm">800</span>
+            <small>RPM</small>
+          </div>
+        </div>
+        <div class="assist-pills">
+          <span id="pill-abs" class="apill on">ABS</span>
+          <span id="pill-esc" class="apill on">ESC:STR</span>
+          <span id="pill-air" class="apill">AIRBRK</span>
+          <span id="pill-drs" class="apill">BOOST</span>
+          <span id="pill-jake" class="apill">JAKE</span>
+          <span id="pill-draft" class="apill">DRAFT</span>
+        </div>
       </div>
     </section>
+
+    <!-- POST-RUN VERDICT & TELEMETRY SUMMARY -->
+    <section id="verdict" class="modal-backdrop" hidden>
+      <div class="verdict-card glass">
+        <span class="verdict-kicker" id="v-kicker">TRAP 300 · NORTHERN SHIELD</span>
+        <h2 id="v-title">BROKE IT</h2>
+        <p id="v-copy" class="verdict-copy"></p>
+        <div class="verdict-metrics">
+          <div class="vstat"><span>RADAR SPEED</span><strong id="v-radar">—</strong></div>
+          <div class="vstat"><span>PEAK SPEED</span><strong id="v-peak">—</strong></div>
+          <div class="vstat"><span id="v-m3-label">IMPACT ENERGY</span><strong id="v-m3">—</strong></div>
+          <div class="vstat"><span id="v-m4-label">TRAP RATING</span><strong id="v-m4">—</strong></div>
+        </div>
+        <p class="verdict-meta" id="v-meta"></p>
+        <div id="v-grace-note" class="grace-banner" hidden>
+          Your 15-minute daily free drive ended cleanly after this run. Upgrade for unlimited Canadian runs or return at 00:00 UTC.
+        </div>
+        <div class="verdict-actions">
+          <button id="btn-again" class="btn-primary">Drive Again (R)</button>
+          <button id="btn-replay" class="btn-secondary">Instant Replay</button>
+          <button id="btn-clip" class="btn-secondary">Record 9:16 Clip</button>
+          <button id="btn-share" class="btn-secondary">Copy Seed Link</button>
+          <button id="btn-verdict-garage" class="btn-ghost">Garage &amp; Tune</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- MASTER ACCOUNT & DEV SANDBOX MODAL (Ctrl+Shift+M) -->
+    <section id="master-modal" class="modal-backdrop" hidden>
+      <div class="modal-box glass">
+        <div class="panel-head">
+          <h3>MASTER ACCOUNT &amp; SANDBOX</h3>
+          <button id="btn-master-close" class="link-btn">Close</button>
+        </div>
+        <div id="master-login-view">
+          <p class="tiny-meta">Server-verified Master access (scrypt + HttpOnly session). Unlocks all vehicles, biomes, 200–600 traps, and unlimited playtime.</p>
+          <input id="master-pass" type="password" placeholder="Enter Master Passphrase" autocomplete="current-password" />
+          <p id="master-err" class="err-msg" hidden></p>
+          <button id="btn-master-submit" class="btn-primary">Authenticate Master</button>
+        </div>
+        <div id="master-active-view" hidden>
+          <p class="ok-msg" id="master-status-text">MASTER ACCESS ACTIVE · ALL FEATURES UNLOCKED</p>
+          <div class="tune-toggles">
+            <label class="chk"><input type="checkbox" id="master-preview-free" /> Preview Free-Tier 15-Min Paywall UX</label>
+          </div>
+          <div class="tune-field">
+            <label for="master-force-surface">Override Road Surface</label>
+            <select id="master-force-surface">
+              <option value="">Biome Default</option>
+              <option value="dry">Dry Asphalt (Grip 1.0)</option>
+              <option value="wet">Rain Wet + Hydroplaning</option>
+              <option value="snow">Packed Snow</option>
+              <option value="ice">Black Ice (Grip 0.16)</option>
+            </select>
+          </div>
+          <div class="launch-row">
+            <button id="btn-master-open-upgrade" class="btn-secondary">Preview Upgrade Modal</button>
+            <button id="btn-master-logout" class="btn-ghost">Sign Out Master</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- PRO UPGRADE / DAILY LIMIT MODAL (Paddle Merchant of Record) -->
+    <section id="upgrade-modal" class="modal-backdrop" hidden>
+      <div class="modal-box wide glass">
+        <div class="panel-head">
+          <h3>UNLOCK UNLIMITED TRAP 300</h3>
+          <button id="btn-upgrade-close" class="link-btn">Close</button>
+        </div>
+        <p class="spot-blurb" id="upgrade-subtitle">
+          Play 15 active driving minutes free every day — or unlock unlimited runs, all 12+ Canadian vehicles, Trap 400–600, all 5 biomes &amp; watermark-free 9:16 exports.
+        </p>
+        <div class="plan-grid">
+          <div class="plan-card">
+            <span class="plan-tag">FLEXIBLE</span>
+            <h4>Pro Monthly</h4>
+            <div class="price">$4.99<small>/mo</small></div>
+            <ul>
+              <li>Unlimited daily driving time</li>
+              <li>All Canadian cars, trucks &amp; J-600</li>
+              <li>Trap 400 / 500 / 600 &amp; all biomes</li>
+              <li>Full Garage Tuning Lab</li>
+            </ul>
+            <button class="btn-secondary btn-checkout" data-plan="pro_monthly">Choose Monthly</button>
+          </div>
+          <div class="plan-card featured">
+            <span class="plan-tag">BEST VALUE · SAVE 33%</span>
+            <h4>Pro Annual</h4>
+            <div class="price">$39.99<small>/yr</small></div>
+            <ul>
+              <li>Everything in Pro ($3.33/mo)</li>
+              <li>Priority leaderboard &amp; archive</li>
+              <li>Watermark-free 60fps 9:16 clips</li>
+              <li>Cancel anytime via Paddle</li>
+            </ul>
+            <button class="btn-primary btn-checkout" data-plan="pro_annual">Go Pro Annual</button>
+          </div>
+          <div class="plan-card">
+            <span class="plan-tag">LIMITED · FIRST 1,000</span>
+            <h4>Founder’s Forever Pass</h4>
+            <div class="price">$24.99<small> once</small></div>
+            <ul>
+              <li>Pay once, play forever</li>
+              <li>All current &amp; future Trap tiers</li>
+              <li>Permanent Founder badge</li>
+              <li>Global tax handled by Paddle</li>
+            </ul>
+            <button class="btn-secondary btn-checkout" data-plan="founder_forever">Claim Forever Pass</button>
+          </div>
+        </div>
+        <p id="upgrade-err" class="err-msg" hidden></p>
+      </div>
+    </section>
+
+    <!-- WebGL Context Recovery Toast -->
+    <div id="context-lost" class="modal-backdrop" hidden>
+      <div class="modal-box glass">
+        <h3>Graphics Driver Reset</h3>
+        <p class="tiny-meta">Playtime metering paused cleanly. Restoring your Canadian highway scene…</p>
+      </div>
+    </div>
 
     <script type="module" src="/src/main.ts"></script>
   </body>

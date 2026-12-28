@@ -1,264 +1,1009 @@
+// TRAP 300 — Main Interactive Game Orchestrator
+// Connects:
+// - 240 Hz Jolt Physics WASM + 480 Hz inner wheel/brake/aero/crash sim
+// - Three.js r188 AgX PBR Canadian Highway World + Sculpted Clearcoat Vehicles + Broadcast PostFX
+// - Procedural Web Audio Synthesizer
+// - Dev Auto-Unlock, Hardened Production Master Account & 15-Min Active Playtime Metering
+
 import * as THREE from 'three';
 import './style.css';
-import { BARRIER_X, DT, RADAR_X, RECORD_EVERY, ROAD_WIDTH, TRAP_ENERGY } from './sim/constants.ts';
+import {
+  BIOME_LIST, BIOMES, DT, ROAD_WIDTH, TRAP_TIERS,
+  type BiomeId, type GameMode, type Surface, type TrapTierId,
+} from './sim/constants.ts';
+import { LiveInputController } from './sim/inputShaper.ts';
+import {
+  initPhysics, JoltSimulation,
+  type InputLogEntry, type JoltAPI, type TelemetrySnapshot, type Verdict,
+} from './sim/joltSim.ts';
 import { randomSeed } from './sim/rng.ts';
-import { initPhysics, simulate, type Frame, type RunResult } from './sim/simulate.ts';
-import { VEHICLES, vehicleById, type VehicleSpec } from './sim/vehicles.ts';
-import { buildVehicleMesh, type VehicleMesh } from './render/vehicleMesh.ts';
-import { buildWorld } from './render/world.ts';
+import {
+  defaultTuningFor, resolveVehicleSpec, VEHICLES, vehicleById,
+  type AeroKitId, type BrakeKitId, type PowerStageId, type TireCompoundId,
+  type TuningConfig, type VehicleCategory, type VehicleSpec,
+} from './sim/vehicles.ts';
+import { BroadcastRenderPipeline, detectDefaultQuality, type QualityTier } from './render/postfx.ts';
+import { buildVehicleVisual, type VehicleVisual } from './render/vehicleMesh.ts';
+import { buildCanadianWorld, type WorldController } from './render/world.ts';
+import { disposeObject3D } from './render/dispose.ts';
+import { SoundEngine } from './audio/soundEngine.ts';
+import { AccessClient, formatRemainingTime } from './auth/accessClient.ts';
 
-// ---------- Three.js setup ----------
-const canvas = document.querySelector<HTMLCanvasElement>('#scene')!;
-const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
-renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
-renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+type AppScreen = 'garage' | 'driving' | 'verdict';
+type CameraMode = 'chase' | 'cockpit' | 'bumper' | 'broadcast';
+
+const $ = <T extends HTMLElement>(sel: string) => document.querySelector<T>(sel)!;
+
+// ---------- Core Engine Instances ----------
+const canvas = $<HTMLCanvasElement>('#scene');
 const scene = new THREE.Scene();
-const camera = new THREE.PerspectiveCamera(55, 1, 0.1, 3000);
-const world = buildWorld(scene);
+const camera = new THREE.PerspectiveCamera(58, 1, 0.15, 4200);
+let qualityTier: QualityTier = detectDefaultQuality();
+const pipeline = new BroadcastRenderPipeline(canvas, scene, camera, qualityTier);
+const input = new LiveInputController();
+const audio = new SoundEngine();
 
-const sun = new THREE.DirectionalLight(0xfff1dc, 1.6);
-sun.castShadow = true;
-sun.shadow.mapSize.set(2048, 2048);
-Object.assign(sun.shadow.camera, { left: -40, right: 40, top: 40, bottom: -40, near: 1, far: 200 });
-scene.add(sun, sun.target);
+let JoltRef: JoltAPI | null = null;
+let world: WorldController | null = null;
+let sim: JoltSimulation | null = null;
+let vehicleVis: VehicleVisual | null = null;
+let showroomVis: VehicleVisual | null = null;
 
-function resize() {
-  renderer.setSize(innerWidth, innerHeight, false);
-  camera.aspect = innerWidth / innerHeight;
-  camera.updateProjectionMatrix();
-}
-addEventListener('resize', resize);
-resize();
+// ---------- Selected Config State ----------
+let screen: AppScreen = 'garage';
+let selectedCategory: VehicleCategory | 'all' = 'all';
+let selectedVehicle: VehicleSpec = VEHICLES[7]; // Start spotlight on Nordik Valkyrie Absolut (jaw-dropping showroom hero!)
+let tuning: TuningConfig = defaultTuningFor(selectedVehicle);
+let selectedBiome: BiomeId = 'shield';
+let selectedTier: TrapTierId = 300;
+let selectedMode: GameMode = 'breakthrough';
+let forcedSurface: Surface | undefined;
+let currentSeed = randomSeed();
+let lastInputLog: InputLogEntry[] = [];
+let isReplayRun = false;
 
-// ---------- UI ----------
-const $ = <T extends HTMLElement>(s: string) => document.querySelector<T>(s)!;
-const garage = $('#garage');
-const hud = $('#hud');
-const verdictEl = $('#verdict');
-const loading = $('#loading');
-
-function renderGarage() {
-  const list = $('#vehicles');
-  list.innerHTML = '';
-  for (const v of VEHICLES) {
-    const b = document.createElement('button');
-    b.className = 'vehicle';
-    b.innerHTML = `<strong>${v.name}</strong><span>${v.blurb}</span>
-      <em>${v.mass.toLocaleString()} kg · ${v.powerKW} kW · ${v.drive}</em>`;
-    b.onclick = () => launch(v, randomSeed());
-    list.appendChild(b);
-  }
-}
-
-// ---------- Playback ----------
-let run: RunResult | null = null;
-let spec: VehicleSpec | null = null;
-let vm: VehicleMesh | null = null;
-let simT = 0;
-let slowStart = Infinity;
-let radarShown = false;
-const tmpQ = new THREE.Quaternion();
-const tmpQ2 = new THREE.Quaternion();
+// ---------- Camera & Loop Timing ----------
+const CAM_ORDER: CameraMode[] = ['chase', 'cockpit', 'bumper', 'broadcast'];
+let camMode: CameraMode = 'chase';
+let manualSlowMo = false;
+let autoSlowTimer = 0;
+let radarFlashed = false;
+let impactAudioPlayed = false;
+let damageFlash = 0;
+let accumulator = 0;
+let garageOrbitT = 0;
+let latestSnap: TelemetrySnapshot | null = null;
 const camPos = new THREE.Vector3();
 const camLook = new THREE.Vector3();
 
-function resetBarrier(r: RunResult) {
-  world.chunkMeshes.forEach((m, k) => {
-    const o = k * 7;
-    m.position.set(r.chunkStart[o], r.chunkStart[o + 1], r.chunkStart[o + 2]);
-    m.quaternion.set(0, 0, 0, 1);
-  });
+// FPS Watchdog for automatic mobile/laptop protection
+let fpsLowStreak = 0;
+
+// ---------- Access, Master & Metering ----------
+const access = new AccessClient((s) => {
+  const pill = $('#btn-access-pill');
+  const mBtn = $('#btn-master-trigger');
+  if (s.devBypass && !s.previewFreeMode) {
+    pill.textContent = 'DEV UNLOCKED';
+    pill.className = 'chip master-on';
+  } else if (s.role === 'master' && !s.previewFreeMode) {
+    pill.textContent = 'MASTER · UNLIMITED';
+    pill.className = 'chip master-on';
+  } else if (s.role === 'pro' && !s.previewFreeMode) {
+    pill.textContent = 'PRO · UNLIMITED';
+    pill.className = 'chip master-on';
+  } else {
+    pill.textContent = `${formatRemainingTime(s.remainingSec)} FREE`;
+    pill.className = s.remainingSec <= 120 ? 'chip accent' : 'chip';
+  }
+  mBtn.className = access.isMaster() ? 'chip master-on' : 'chip subtle';
+  syncMasterModalView();
+  if (screen === 'garage') {
+    renderVehicleList();
+    renderBiomeList();
+    syncTierLockUI();
+  }
+});
+
+// ---------- WebGL Context Loss & Restore Recovery ----------
+canvas.addEventListener('webglcontextlost', (e) => {
+  e.preventDefault();
+  pipeline.contextLost = true;
+  access.stopHeartbeat();
+  audio.silence();
+  $('#context-lost').hidden = false;
+});
+canvas.addEventListener('webglcontextrestored', () => {
+  pipeline.contextLost = false;
+  $('#context-lost').hidden = true;
+  // Auto-step down 1 quality tier on driver reset
+  const next: QualityTier = qualityTier === 'ultra' ? 'high' : qualityTier === 'high' ? 'medium' : 'low';
+  applyQuality(next);
+  rebuildShowroomWorld();
+});
+
+function applyQuality(tier: QualityTier) {
+  qualityTier = tier;
+  pipeline.setQuality(tier, camera, world?.sun);
+  $('#btn-quality').textContent = `GFX: ${tier.toUpperCase()}`;
 }
 
-async function launch(v: VehicleSpec, seed: number) {
-  garage.hidden = true;
-  verdictEl.hidden = true;
-  loading.hidden = false;
-  history.replaceState(null, '', `?v=${v.id}&s=${seed}`);
-  await new Promise((r) => setTimeout(r, 30)); // let the loading text paint
-  run = await simulate(v, seed);
-  spec = v;
-  loading.hidden = true;
-
-  if (vm) scene.remove(vm.root);
-  vm = buildVehicleMesh(v);
-  scene.add(vm.root);
-  resetBarrier(run);
-  world.setRadarText('300', '#ffb000');
-  world.radarLight.intensity = 0;
-  radarShown = false;
-  simT = 0;
-  const firstEvent = Math.min(run.radarTime ?? Infinity, (run.impactTime ?? Infinity) - 0.6);
-  slowStart = firstEvent - 0.25;
-  const c = run.conditions;
-  $('#conditions').textContent = `${c.tempC}°C · ${c.surface} road · ${c.windMs >= 0 ? 'tailwind' : 'headwind'} ${Math.abs(c.windMs).toFixed(1)} m/s`;
-  $('#hud-vehicle').textContent = v.name;
-  hud.hidden = false;
+// ---------- Showroom World & Vehicle Preview ----------
+function clearShowroomVehicle() {
+  if (showroomVis) {
+    scene.remove(showroomVis.root, showroomVis.debrisGroup);
+    disposeObject3D(showroomVis.root);
+    disposeObject3D(showroomVis.debrisGroup);
+    showroomVis = null;
+  }
 }
 
-function frameIndex(t: number) {
-  return t / (RECORD_EVERY * DT) - 1;
+function clearActiveRun() {
+  if (sim) {
+    sim.dispose();
+    sim = null;
+  }
+  if (vehicleVis) {
+    scene.remove(vehicleVis.root, vehicleVis.debrisGroup);
+    disposeObject3D(vehicleVis.root);
+    disposeObject3D(vehicleVis.debrisGroup);
+    vehicleVis = null;
+  }
+  latestSnap = null;
 }
 
-function sample(r: RunResult, t: number): { a: Frame; b: Frame; f: number } {
-  const fi = Math.max(0, Math.min(r.frames.length - 1.001, frameIndex(t)));
-  const i = Math.floor(fi);
-  return { a: r.frames[i], b: r.frames[Math.min(i + 1, r.frames.length - 1)], f: fi - i };
-}
-
-function playbackRate(r: RunResult, t: number) {
-  if (r.impactTime === null) return 3;
-  if (t >= slowStart && t < r.impactTime + 1.2) return 0.12;
-  const remain = slowStart - t;
-  if (remain > 6) return Math.min(7, 1 + (remain - 6) / 3);
-  return 1;
-}
-
-function updatePlayback(realDt: number) {
-  if (!run || !vm || !spec) return;
-  simT = Math.min(run.endTime, simT + realDt * playbackRate(run, simT));
-  const { a, b, f } = sample(run, simT);
-
-  vm.root.position.set(
-    THREE.MathUtils.lerp(a.p[0], b.p[0], f),
-    THREE.MathUtils.lerp(a.p[1], b.p[1], f),
-    THREE.MathUtils.lerp(a.p[2], b.p[2], f),
+function rebuildShowroomWorld() {
+  if (world) {
+    world.dispose();
+    world = null;
+  }
+  world = buildCanadianWorld(
+    scene,
+    pipeline.renderer,
+    selectedBiome,
+    selectedTier,
+    selectedMode,
+    [],
+    pipeline.preset.treeMultiplier,
+    pipeline.preset.shadowsEnabled,
+    pipeline.preset.shadowSize,
   );
-  tmpQ.set(...a.q);
-  tmpQ2.set(...b.q);
-  vm.root.quaternion.copy(tmpQ.slerp(tmpQ2, f));
-  vm.wheels.forEach((w, i) => {
-    const susp = THREE.MathUtils.lerp(a.wheelSusp[i], b.wheelSusp[i], f);
-    w.position.set(vm!.wheelBase[i].x, vm!.wheelBase[i].y - susp, vm!.wheelBase[i].z);
-    w.rotation.z = -THREE.MathUtils.lerp(a.wheelRot[i], b.wheelRot[i], f);
-  });
+  // Position barrier blocks at rest
+  const tier = TRAP_TIERS[selectedTier];
+  const bx = selectedMode === 'braking' ? tier.radarX + tier.brakingZoneLen : tier.barrierX;
+  const cw = 15 / 7;
+  const ch = 3.2 / 4;
+  const start = new Float32Array(28 * 7);
+  let k = 0;
+  for (let r = 0; r < 4; r++) {
+    for (let c = 0; c < 7; c++) {
+      start.set([bx + 0.6, ch / 2 + r * ch, -7.5 + cw / 2 + c * cw, 0, 0, 0, 1], k * 7);
+      k++;
+    }
+  }
+  world.resetBarrier(start);
+  rebuildShowroomVehicle();
+}
 
-  if (a.chunks && b.chunks) {
-    world.chunkMeshes.forEach((m, k) => {
-      const o = k * 7;
-      m.position.set(
-        THREE.MathUtils.lerp(a.chunks![o], b.chunks![o], f),
-        THREE.MathUtils.lerp(a.chunks![o + 1], b.chunks![o + 1], f),
-        THREE.MathUtils.lerp(a.chunks![o + 2], b.chunks![o + 2], f),
-      );
-      tmpQ.set(a.chunks![o + 3], a.chunks![o + 4], a.chunks![o + 5], a.chunks![o + 6]);
-      tmpQ2.set(b.chunks![o + 3], b.chunks![o + 4], b.chunks![o + 5], b.chunks![o + 6]);
-      m.quaternion.copy(tmpQ.slerp(tmpQ2, f));
+function rebuildShowroomVehicle() {
+  clearShowroomVehicle();
+  const eff = resolveVehicleSpec(selectedVehicle, tuning);
+  showroomVis = buildVehicleVisual(eff);
+  showroomVis.root.position.set(16, eff.wheelRadius + eff.height / 2 + 0.1, ROAD_WIDTH * 0.16);
+  scene.add(showroomVis.root, showroomVis.debrisGroup);
+  updateSpotlightUI();
+}
+
+// ---------- Garage UI Rendering ----------
+function isVehicleAccessible(v: VehicleSpec): boolean {
+  return access.isUnlocked() || v.freeTier;
+}
+
+function isBiomeAccessible(id: BiomeId): boolean {
+  return access.isUnlocked() || BIOMES[id].freeTier;
+}
+
+function isTierAccessible(id: TrapTierId): boolean {
+  return access.isUnlocked() || TRAP_TIERS[id].freeTier;
+}
+
+function renderVehicleList() {
+  const list = $('#vehicle-list');
+  list.innerHTML = '';
+  const items = selectedCategory === 'all' ? VEHICLES : VEHICLES.filter((v) => v.category === selectedCategory);
+  $('#fleet-count').textContent = `${items.length} OF ${VEHICLES.length}`;
+
+  for (const v of items) {
+    const unlocked = isVehicleAccessible(v);
+    const btn = document.createElement('button');
+    btn.className = `v-item${v.id === selectedVehicle.id ? ' selected' : ''}${unlocked ? '' : ' locked'}`;
+    btn.innerHTML = `
+      <div class="v-top">
+        <div>
+          <div class="v-brand">${v.brand}</div>
+          <strong>${v.name}</strong>
+        </div>
+        ${unlocked ? '' : '<span class="lock-pill">PRO</span>'}
+      </div>
+      <div class="v-stats">
+        <span>${v.mass.toLocaleString()} kg</span>
+        <span>${v.powerKW} kW</span>
+        <span>${v.governorKmh} km/h</span>
+      </div>`;
+    btn.onclick = () => {
+      if (!unlocked) {
+        openUpgradeModal(`Upgrade to Pro or Founder's Pass to unlock ${v.brand} ${v.name}.`);
+        return;
+      }
+      selectedVehicle = v;
+      tuning = defaultTuningFor(v);
+      syncTuningInputs();
+      renderVehicleList();
+      rebuildShowroomVehicle();
+    };
+    list.appendChild(btn);
+  }
+}
+
+function renderBiomeList() {
+  const wrap = $('#biome-select');
+  wrap.innerHTML = '';
+  for (const b of BIOME_LIST) {
+    const unlocked = isBiomeAccessible(b.id);
+    const btn = document.createElement('button');
+    btn.className = `biome-btn${b.id === selectedBiome ? ' active' : ''}`;
+    btn.innerHTML = `
+      <strong><span>${b.name} · ${b.highway}</span>${unlocked ? '' : '<span class="lock-pill">PRO</span>'}</strong>
+      <small>${b.region} · ${b.blurb}</small>`;
+    btn.onclick = () => {
+      if (!unlocked) {
+        openUpgradeModal(`Upgrade to unlock ${b.name} (${b.highway}).`);
+        return;
+      }
+      selectedBiome = b.id;
+      renderBiomeList();
+      rebuildShowroomWorld();
+    };
+    wrap.appendChild(btn);
+  }
+}
+
+function syncTierLockUI() {
+  document.querySelectorAll<HTMLButtonElement>('#tier-select .tier-btn').forEach((btn) => {
+    const tid = Number(btn.dataset.tier) as TrapTierId;
+    btn.classList.toggle('active', tid === selectedTier);
+    const unlocked = isTierAccessible(tid);
+    btn.textContent = unlocked ? String(tid) : `${tid}★`;
+  });
+  const t = TRAP_TIERS[selectedTier];
+  $('#tier-meta').textContent =
+    selectedMode === 'braking'
+      ? `Clock ${t.targetKmh}+ km/h at radar, then stop within ${t.brakingZoneLen} m before the wall!`
+      : `${t.barrierLabel} · ${(t.energyJ / 1e6).toFixed(2)} MJ · ${t.barrierX.toLocaleString()} m approach`;
+}
+
+function syncTuningInputs() {
+  $<HTMLSelectElement>('#tune-power').value = tuning.powerStage;
+  $<HTMLSelectElement>('#tune-tires').value = tuning.tireCompound;
+  $<HTMLSelectElement>('#tune-brakes').value = tuning.brakeKit;
+  $<HTMLSelectElement>('#tune-aero').value = tuning.aeroKit;
+  $<HTMLInputElement>('#tune-ballast').value = String(tuning.ballastKg);
+  $('#tune-ballast-val').textContent = `${tuning.ballastKg >= 0 ? '+' : ''}${tuning.ballastKg} kg`;
+  $<HTMLInputElement>('#tune-bias').value = String(Math.round(tuning.brakeBias * 100));
+  $('#tune-bias-val').textContent = `${Math.round(tuning.brakeBias * 100)}%`;
+  $<HTMLInputElement>('#tune-ecm').checked = tuning.ecmDelete;
+  $<HTMLInputElement>('#tune-manual').checked = tuning.transmission === 'manual';
+  const bWrap = $('#tune-btrain-wrap');
+  bWrap.hidden = selectedVehicle.style !== 'semi';
+  $<HTMLInputElement>('#tune-btrain').checked = Boolean(tuning.bTrainLoad);
+}
+
+function updateSpotlightUI() {
+  const eff = resolveVehicleSpec(selectedVehicle, tuning);
+  const tier = TRAP_TIERS[selectedTier];
+  $('#spot-brand').textContent = `${eff.brand} · ${eff.canadianNote}`;
+  $('#spot-name').textContent = eff.name;
+  $('#spot-blurb').textContent = eff.blurb;
+  $('#spot-vmax-num').textContent = String(eff.estimatedTopSpeedKmh);
+  $('#spec-mass').textContent = `${eff.effectiveMass.toLocaleString()} kg`;
+  $('#spec-power').textContent = eff.effectiveJetThrustN > 0
+    ? `${Math.round(eff.effectivePowerKW)} kW + ${(eff.effectiveJetThrustN / 1000).toFixed(0)} kN`
+    : `${Math.round(eff.effectivePowerKW)} kW`;
+  $('#spec-drive').textContent = eff.drive;
+  $('#spec-cda').textContent = `${eff.effectiveCdA.toFixed(2)} m²`;
+  $('#spec-tire').textContent = `${eff.tire.speedRatingKmh} km/h`;
+  $('#spec-trap').textContent = `${(tier.energyJ / 1e6).toFixed(2)} MJ`;
+  syncTierLockUI();
+}
+
+// ---------- Launch Interactive Run or Deterministic Replay ----------
+async function launchRun(seed: number, replayLog?: InputLogEntry[]) {
+  if (!JoltRef) JoltRef = await initPhysics();
+
+  // Shared replay links (?r=...) and replays are ALWAYS free; new live runs check daily playtime
+  if (!replayLog) {
+    const perm = await access.startActiveRun(selectedVehicle.id, seed);
+    if (!perm.allowed) {
+      openUpgradeModal('Your 15 active free minutes for today are up! Upgrade for unlimited Canadian highway runs, or come back at 00:00 UTC.');
+      return;
+    }
+  }
+
+  currentSeed = seed;
+  isReplayRun = Boolean(replayLog);
+  clearShowroomVehicle();
+  clearActiveRun();
+  if (world) {
+    world.dispose();
+    world = null;
+  }
+
+  sim = new JoltSimulation(
+    JoltRef,
+    {
+      vehicle: selectedVehicle,
+      tuning: { ...tuning },
+      biomeId: selectedBiome,
+      tierId: selectedTier,
+      mode: selectedMode,
+      seed,
+      forcedSurface,
+    },
+    replayLog,
+  );
+
+  world = buildCanadianWorld(
+    scene,
+    pipeline.renderer,
+    selectedBiome,
+    selectedTier,
+    selectedMode,
+    sim.blackIcePatches,
+    pipeline.preset.treeMultiplier,
+    pipeline.preset.shadowsEnabled,
+    pipeline.preset.shadowSize,
+  );
+  world.resetBarrier(sim.chunkStart);
+
+  vehicleVis = buildVehicleVisual(sim.spec);
+  scene.add(vehicleVis.root, vehicleVis.debrisGroup);
+
+  audio.init(sim.spec.powertrain);
+  input.attach();
+  input.jakeBrakeOn = false;
+
+  // Reset run state
+  radarFlashed = false;
+  impactAudioPlayed = false;
+  manualSlowMo = false;
+  autoSlowTimer = 0;
+  damageFlash = 0;
+  accumulator = 0;
+  camMode = selectedMode === 'classic' ? 'chase' : camMode;
+
+  const snap = sim.snapshot();
+  latestSnap = snap;
+  vehicleVis.update(snap, 0);
+
+  // Sync URL cleanly for instant shareable seeds
+  const params = new URLSearchParams();
+  params.set('v', selectedVehicle.id);
+  params.set('b', selectedBiome);
+  params.set('t', String(selectedTier));
+  params.set('m', selectedMode);
+  params.set('s', String(seed));
+  history.replaceState(null, '', `?${params.toString()}`);
+
+  const c = sim.conditions;
+  $('#hud-vehicle').textContent = `${selectedVehicle.brand} ${selectedVehicle.name}${isReplayRun ? ' [REPLAY]' : ''}`;
+  $('#hud-conditions').textContent = `${c.tempC}°C · ${c.surface.toUpperCase()} · ${c.windMs >= 0 ? 'TAIL' : 'HEAD'} ${Math.abs(c.windMs).toFixed(1)} m/s · XWIND ${Math.abs(c.crosswindMs).toFixed(1)} m/s`;
+  $('#hud-mode-label').textContent =
+    selectedMode === 'braking'
+      ? `BRAKING ZONE ${selectedTier}`
+      : selectedMode === 'corridor'
+        ? `CORRIDOR ${selectedTier}`
+        : `TRAP ${selectedTier}`;
+  updateCamPill();
+
+  screen = 'driving';
+  $('#garage').hidden = true;
+  $('#verdict').hidden = true;
+  $('#hud').hidden = false;
+}
+
+function returnToGarage() {
+  screen = 'garage';
+  access.stopHeartbeat();
+  audio.silence();
+  clearActiveRun();
+  $('#hud').hidden = true;
+  $('#verdict').hidden = true;
+  $('#garage').hidden = false;
+  rebuildShowroomWorld();
+  renderVehicleList();
+  renderBiomeList();
+  updateSpotlightUI();
+}
+
+function updateCamPill() {
+  $('#hud-cam-pill').textContent = `CAM: ${camMode.toUpperCase()} [C]`;
+}
+
+// ---------- Verdict & Telemetry Summary ----------
+const VERDICT_COPY: Record<Verdict, string> = {
+  'BROKE IT': 'Clocked target trap speed and blew straight through the barrier.',
+  'BRUTE FORCE': 'Under radar target — didn’t matter. Raw Canadian mass won.',
+  'CLOCKED, BOUNCED': 'Hit target speed at the radar, but lacked the kinetic energy to breach.',
+  DENIED: 'Too slow and too light. The Trap holds solid.',
+  'STOPPED ON A DIME': 'Masterclass braking! Cleared radar speed and stopped right at the cliff edge.',
+  'SAFE STOP': 'Cleared radar speed and stopped cleanly inside the Braking Zone.',
+  'TOO SLOW AT RADAR': 'Stopped safely, but missed the required radar speed target.',
+  'OVERSHOT CLIFF': 'Brake fade or late braking — slammed straight into the wall!',
+  WRECKED: 'Lost control at extreme speed before reaching the trap.',
+  DNF: 'Run timed out before reaching the trap.',
+};
+
+function showVerdict(snap: TelemetrySnapshot) {
+  if (screen === 'verdict' || !sim) return;
+  screen = 'verdict';
+  audio.silence();
+  if (!isReplayRun) {
+    lastInputLog = [...sim.getInputLog()];
+  }
+
+  const v = snap.verdict ?? 'DNF';
+  $('#v-kicker').textContent = `${sim.tier.label} · ${sim.biome.name.toUpperCase()} · ${sim.config.mode.toUpperCase()}`;
+  const titleEl = $('#v-title');
+  titleEl.textContent = v;
+  titleEl.dataset.v = v;
+  $('#v-copy').textContent = VERDICT_COPY[v];
+
+  $('#v-radar').textContent = snap.radarKmh !== null ? `${snap.radarKmh.toFixed(1)} km/h` : '—';
+  $('#v-peak').textContent = `${snap.peakSpeedKmh.toFixed(1)} km/h`;
+
+  if (sim.config.mode === 'braking') {
+    $('#v-m3-label').textContent = 'CLIFF MARGIN';
+    $('#v-m3').textContent = snap.stopMarginM !== null ? `${snap.stopMarginM.toFixed(1)} m` : 'OVERSHOT';
+    $('#v-m4-label').textContent = 'PEAK ROTOR TEMP';
+    $('#v-m4').textContent = `${Math.round(sim.peakRotorTempC)}°C`;
+  } else {
+    $('#v-m3-label').textContent = 'IMPACT ENERGY';
+    $('#v-m3').textContent = snap.impactEnergyJ !== null ? `${(snap.impactEnergyJ / 1e6).toFixed(2)} MJ` : '—';
+    $('#v-m4-label').textContent = 'TRAP RATING';
+    $('#v-m4').textContent = `${(sim.tier.energyJ / 1e6).toFixed(2)} MJ`;
+  }
+
+  $('#v-meta').textContent = `${sim.spec.brand} ${sim.spec.name} · Seed ${sim.config.seed} · ${sim.conditions.tempC}°C ${sim.conditions.surface}`;
+  $('#v-grace-note').hidden = !access.state.graceActive;
+  $('#verdict').hidden = false;
+
+  if (!isReplayRun) {
+    access.completeActiveRun({
+      vehicleId: sim.spec.id,
+      seed: sim.config.seed,
+      mode: sim.config.mode,
+      tierId: sim.tier.id,
+      biomeId: sim.biome.id,
+      verdict: v,
+      radarKmh: snap.radarKmh,
+      impactEnergyJ: snap.impactEnergyJ,
+      stopMarginM: snap.stopMarginM,
     });
   }
-
-  // Radar flash
-  if (!radarShown && run.radarTime !== null && simT >= run.radarTime) {
-    radarShown = true;
-    const kmh = run.radarKmh!;
-    world.setRadarText(kmh.toFixed(0), kmh >= 300 ? '#ff3b30' : '#ffb000');
-  }
-  world.radarLight.intensity = radarShown && run.radarTime !== null && simT - run.radarTime < 0.25 ? 400 : 0;
-
-  // HUD
-  const speed = THREE.MathUtils.lerp(a.speedKmh, b.speedKmh, f);
-  $('#speed').textContent = speed.toFixed(0);
-  const dist = Math.max(0, BARRIER_X - (vm.root.position.x + spec.length / 2));
-  $('#dist').textContent = dist > 0.5 ? `${dist.toFixed(0)} m to the trap` : 'IMPACT';
-  $('#rate').textContent = playbackRate(run, simT) < 0.5 ? 'SLOW-MO' : playbackRate(run, simT) > 1.5 ? `${playbackRate(run, simT).toFixed(0)}× FAST-FORWARD` : '';
-
-  updateCamera(realDt);
-
-  if (simT >= run.endTime) showVerdict(run);
 }
 
-function updateCamera(realDt: number) {
-  if (!run || !vm || !spec) return;
-  const p = vm.root.position;
-  const size = Math.max(spec.length, 5);
-  let targetPos: THREE.Vector3;
-  let targetLook: THREE.Vector3;
-  const impactT = run.impactTime ?? Infinity;
-  if (simT < slowStart - 2.2) {
-    targetPos = new THREE.Vector3(p.x - size * 1.4 - 4, p.y + spec.height + 2.2, p.z + 1.5);
-    targetLook = new THREE.Vector3(p.x + 12, p.y + 0.5, p.z);
-    camPos.copy(targetPos); // locked chase cam (no lag at 400 km/h)
-  } else if (simT < impactT + 1.5) {
-    targetPos = new THREE.Vector3(BARRIER_X - 22, 2.2, ROAD_WIDTH / 2 + 8);
-    targetLook = new THREE.Vector3(Math.min(p.x, BARRIER_X + 5), p.y, p.z);
-    camPos.copy(targetPos);
+// ---------- HUD Telemetry Update ----------
+function updateHud(snap: TelemetrySnapshot, timeScale: number) {
+  $('#hud-speed').textContent = Math.round(snap.speedKmh).toString();
+  $('#hud-rpm').textContent = Math.round(snap.rpm).toString();
+  $('#hud-gear').textContent = snap.gear < 0 ? 'R' : snap.gear === 0 ? 'N' : String(snap.gear);
+  $('#rpm-fill').style.width = `${Math.min(100, Math.max(4, (snap.rpm / snap.redlineRpm) * 100))}%`;
+
+  const dist = snap.distanceToTrapM;
+  if (selectedMode === 'braking' && snap.radarKmh !== null) {
+    $('#hud-dist').textContent = dist > 0.4 ? `STOP IN ${dist.toFixed(0)} m` : 'WALL!';
   } else {
-    targetPos = new THREE.Vector3(p.x - 18, p.y + 9, p.z + 20);
-    targetLook = p.clone();
-    camPos.lerp(targetPos, 1 - Math.exp(-realDt * 1.5));
+    $('#hud-dist').textContent = dist > 0.5 ? `${dist.toFixed(0)} m` : 'IMPACT';
   }
-  camLook.copy(targetLook);
-  camera.position.copy(camPos);
+
+  $('#bar-thr').style.width = `${Math.round(snap.throttle * 100)}%`;
+  $('#bar-brk').style.width = `${Math.round(snap.brake * 100)}%`;
+  $('#bar-rot').style.width = `${Math.min(100, Math.round(((snap.rotorTempC - 40) / 1000) * 100))}%`;
+  $('#val-rot').textContent = `${Math.round(snap.rotorTempC)}°C`;
+  $('#val-lg').textContent = `${snap.longG >= 0 ? '+' : ''}${snap.longG.toFixed(1)}g`;
+  $('#val-latg').textContent = `${snap.latG >= 0 ? '+' : ''}${snap.latG.toFixed(1)}g`;
+  $('#val-aero').textContent = `${Math.round(snap.downforceN / 9.81)} kg`;
+
+  // Assist indicator pills
+  const pAbs = $('#pill-abs');
+  pAbs.className = snap.absActive ? 'apill hot' : snap.absOn ? 'apill on' : 'apill';
+  const pEsc = $('#pill-esc');
+  pEsc.textContent = snap.assistMode === 'off' ? 'ESC:OFF' : snap.assistMode === 'sport' ? 'ESC:SPT' : 'ESC:STR';
+  pEsc.className = snap.escActive || snap.tcsActive ? 'apill hot' : snap.assistMode !== 'off' ? 'apill on' : 'apill';
+  $('#pill-air').className = snap.airBrakeDeploy > 0.2 || snap.chuteDeployed ? 'apill hot' : 'apill';
+  $('#pill-air').textContent = snap.chuteDeployed ? 'CHUTE' : 'AIRBRK';
+  $('#pill-drs').className = snap.boostActive ? 'apill hot' : 'apill';
+  $('#pill-jake').className = snap.jakeActive ? 'apill hot' : input.jakeBrakeOn ? 'apill on' : 'apill';
+  $('#pill-draft').className = snap.draftingFactor > 0.08 ? 'apill hot' : 'apill';
+
+  const ratePill = $('#hud-rate-pill');
+  if (timeScale < 0.85) {
+    ratePill.hidden = false;
+    ratePill.textContent = `${timeScale.toFixed(2)}× SLOW-MO`;
+  } else {
+    ratePill.hidden = true;
+  }
+
+  // Contextual Driving Alert Banner
+  const alertEl = $('#hud-alert');
+  let msg = '';
+  if (selectedMode === 'braking' && snap.radarKmh !== null && snap.speedKmh > 10 && snap.impactTime === null) {
+    msg = `RADAR ${snap.radarKmh.toFixed(0)} KM/H — BRAKE NOW! (${dist.toFixed(0)} m LEFT)`;
+  } else if (snap.blownWheel >= 0) {
+    msg = 'TIRE BLOWOUT — EXCEEDED SPEED RATING!';
+  } else if (snap.onBlackIce) {
+    msg = 'BLACK ICE — ZERO GRIP!';
+  } else if (snap.hydroplaning > 0.25) {
+    msg = 'HYDROPLANING — EASE THROTTLE!';
+  } else if (snap.brakeFadeFactor < 0.72) {
+    msg = `BRAKE FADE (${Math.round(snap.rotorTempC)}°C ROTORS)!`;
+  } else if (snap.moose?.active && !snap.moose.hit && Math.abs(snap.moose.x - snap.chassisPos[0]) < 240) {
+    msg = 'MOOSE ON HIGHWAY AHEAD!';
+  } else if (snap.draftingFactor > 0.14) {
+    msg = `SLIPSTREAM DRAFTING (-${Math.round(snap.draftingFactor * 100)}% DRAG)`;
+  }
+  alertEl.hidden = !msg;
+  if (msg) alertEl.textContent = msg;
+}
+
+// ---------- Dynamic Camera Controller (Chase / Cockpit / Bumper / Broadcast / Garage Orbit) ----------
+function updateCamera(realDt: number, snap: TelemetrySnapshot | null, timeS: number) {
+  if (screen === 'garage' || !snap || !sim) {
+    garageOrbitT += realDt;
+    const cx = 16;
+    const cz = ROAD_WIDTH * 0.16;
+    const rad = Math.max(7.2, selectedVehicle.length * 1.15);
+    const angle = garageOrbitT * 0.24 + 0.55;
+    camera.fov = THREE.MathUtils.lerp(camera.fov, 46, 0.08);
+    camera.updateProjectionMatrix();
+    camera.position.set(cx + Math.cos(angle) * rad, 1.9 + selectedVehicle.height * 0.55 + Math.sin(garageOrbitT * 0.4) * 0.25, cz + Math.sin(angle) * rad);
+    camera.lookAt(cx + 0.4, selectedVehicle.height * 0.55 + 0.2, cz);
+    if (world) {
+      world.sun.position.set(cx + 35, 55, cz + 25);
+      world.sun.target.position.set(cx, 0, cz);
+    }
+    return;
+  }
+
+  const p = new THREE.Vector3(...snap.chassisPos);
+  const q = new THREE.Quaternion(...snap.chassisQuat);
+  const fwd = new THREE.Vector3(1, 0, 0).applyQuaternion(q);
+  const up = new THREE.Vector3(0, 1, 0).applyQuaternion(q);
+  const spec = sim.spec;
+
+  // Speed-scaled dynamic FOV (56 deg -> 84 deg at 600 km/h!)
+  const targetFov = camMode === 'broadcast'
+    ? 44
+    : THREE.MathUtils.clamp(56 + (snap.speedKmh / 600) * 28 + (snap.boostActive ? 4 : 0), 54, 88);
+  camera.fov = THREE.MathUtils.lerp(camera.fov, targetFov, 1 - Math.exp(-realDt * 6));
+  camera.updateProjectionMatrix();
+
+  // Subtle high-speed chassis/asphalt vibration micro-shake
+  const shakeAmp = (Math.max(0, snap.speedKmh - 150) / 450) * 0.045 + (snap.onShoulder ? 0.06 : 0) + damageFlash * 0.22;
+  const sx = Math.sin(timeS * 61) * shakeAmp;
+  const sy = Math.cos(timeS * 73) * shakeAmp;
+
+  const nearImpactBroadcast = (camMode === 'broadcast') || (snap.impactTime !== null && snap.t - snap.impactTime < 2.2);
+
+  if (nearImpactBroadcast) {
+    const bx = sim.getBarrierX();
+    const tPos = new THREE.Vector3(bx - 19, 2.8, ROAD_WIDTH / 2 + 7.5);
+    camPos.lerp(tPos, 1 - Math.exp(-realDt * 8));
+    camLook.set(Math.min(p.x + 2, bx + 6), Math.max(0.8, p.y + 0.4), p.z);
+  } else if (camMode === 'cockpit') {
+    const eye = p.clone().addScaledVector(fwd, spec.length * 0.06).addScaledVector(up, spec.height * 0.42);
+    camPos.copy(eye);
+    camLook.copy(eye).addScaledVector(fwd, 32).addScaledVector(up, -0.35);
+  } else if (camMode === 'bumper') {
+    const nose = p.clone().addScaledVector(fwd, spec.length * 0.52).addScaledVector(up, -spec.height * 0.08);
+    camPos.copy(nose);
+    camLook.copy(nose).addScaledVector(fwd, 40);
+  } else {
+    // Dynamic Chase Cam: pulls back under acceleration, dives subtly under heavy braking!
+    const distBack = Math.max(5.8, spec.length * 1.25) + THREE.MathUtils.clamp(snap.longG * 0.45, -0.8, 1.3);
+    const heightUp = spec.height + 1.65;
+    const tPos = p.clone().addScaledVector(fwd, -distBack).add(new THREE.Vector3(0, heightUp, 0));
+    if (camPos.distanceToSquared(tPos) > 1600) camPos.copy(tPos);
+    else camPos.lerp(tPos, 1 - Math.exp(-realDt * 18));
+    camLook.copy(p).addScaledVector(fwd, 14).add(new THREE.Vector3(0, 0.45, 0));
+  }
+
+  camera.position.set(camPos.x + sx, camPos.y + sy, camPos.z);
   camera.lookAt(camLook);
-  sun.position.set(p.x - 30, 60, p.z - 40);
-  sun.target.position.copy(p);
 }
 
-const VERDICT_COPY: Record<string, string> = {
-  'BROKE IT': 'Clocked 300+ and smashed straight through.',
-  'BRUTE FORCE': 'Never hit 300 — didn\u2019t need to. Mass wins.',
-  'CLOCKED, BOUNCED': 'Fast enough for the radar. Not heavy enough for the wall.',
-  DENIED: 'Too slow, too light. The Trap holds.',
-  DNF: 'Never made it to the trap.',
-};
+// ---------- 1-Click Vertical 9:16 Clip Recorder (TikTok / Shorts / Reels) ----------
+let clipRecording = false;
+async function recordVerticalClip() {
+  if (clipRecording || !sim) return;
+  if (typeof MediaRecorder === 'undefined') {
+    alert('MediaRecorder is not supported in this browser.');
+    return;
+  }
+  const btn = $('#btn-clip');
+  clipRecording = true;
+  btn.textContent = 'Recording 9:16…';
 
-function showVerdict(r: RunResult) {
-  if (!verdictEl.hidden) return;
-  $('#v-title').textContent = r.verdict;
-  $('#v-title').dataset.v = r.verdict;
-  $('#v-copy').textContent = VERDICT_COPY[r.verdict];
-  $('#v-radar').textContent = r.radarKmh ? `${r.radarKmh.toFixed(1)} km/h` : '—';
-  $('#v-energy').textContent = r.impactEnergyJ ? `${(r.impactEnergyJ / 1e6).toFixed(2)} MJ` : '—';
-  $('#v-rating').textContent = `${(TRAP_ENERGY / 1e6).toFixed(2)} MJ`;
-  $('#v-vehicle').textContent = `${spec!.name} · seed ${r.seed}`;
-  verdictEl.hidden = false;
+  // Replay the last run while recording canvas stream
+  const replayStream = lastInputLog.length ? lastInputLog : undefined;
+  await launchRun(currentSeed, replayStream);
+  const stream = canvas.captureStream(30);
+  const chunks: BlobPart[] = [];
+  const mime = MediaRecorder.isTypeSupported('video/webm;codecs=vp9') ? 'video/webm;codecs=vp9' : 'video/webm';
+  const rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 4_500_000 });
+  rec.ondataavailable = (e) => {
+    if (e.data.size > 0) chunks.push(e.data);
+  };
+  rec.onstop = () => {
+    clipRecording = false;
+    btn.textContent = 'Record 9:16 Clip';
+    const blob = new Blob(chunks, { type: mime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `trap300-${selectedVehicle.id}-${currentSeed}.webm`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+  };
+  rec.start();
+  // Stop automatically when verdict shows or max 12s
+  const stopCheck = window.setInterval(() => {
+    if (screen !== 'driving') {
+      clearInterval(stopCheck);
+      if (rec.state === 'recording') rec.stop();
+    }
+  }, 300);
+  setTimeout(() => {
+    clearInterval(stopCheck);
+    if (rec.state === 'recording') rec.stop();
+  }, 14000);
 }
 
-$('#btn-again').onclick = () => spec && launch(spec, randomSeed());
-$('#btn-replay').onclick = () => spec && run && launch(spec, run.seed);
-$('#btn-garage').onclick = () => {
-  verdictEl.hidden = true;
-  hud.hidden = true;
-  garage.hidden = false;
-  history.replaceState(null, '', location.pathname);
-};
-$('#btn-share').onclick = async () => {
-  await navigator.clipboard.writeText(location.href);
-  $('#btn-share').textContent = 'Link copied';
-  setTimeout(() => ($('#btn-share').textContent = 'Copy replay link'), 1500);
-};
-
-// Idle camera for the garage: slow pan down the highway toward the trap
-let idleT = 0;
-function idleCamera(dt: number) {
-  idleT += dt;
-  const x = RADAR_X - 140 + Math.sin(idleT * 0.08) * 40;
-  camera.position.set(x, 6, ROAD_WIDTH / 2 + 10);
-  camera.lookAt(BARRIER_X, 2, 0);
-  sun.position.set(BARRIER_X - 30, 60, -40);
-  sun.target.position.set(BARRIER_X, 0, 0);
+// ---------- Modals Wiring (Master Account & Upgrade) ----------
+function syncMasterModalView() {
+  const isM = access.isMaster();
+  $('#master-login-view').hidden = isM;
+  $('#master-active-view').hidden = !isM;
+  if (isM) {
+    $('#master-status-text').textContent = access.state.devBypass
+      ? 'LOCAL DEV AUTO-UNLOCK ACTIVE · FULL MASTER SANDBOX'
+      : 'MASTER ACCOUNT AUTHENTICATED · ALL FEATURES UNLOCKED';
+    $<HTMLInputElement>('#master-preview-free').checked = access.state.previewFreeMode;
+  }
 }
 
-// ---------- Main loop ----------
-let last = performance.now();
-function loop(now: number) {
-  const dt = Math.min(0.05, (now - last) / 1000);
-  last = now;
-  if (run && garage.hidden) updatePlayback(dt);
-  else idleCamera(dt);
-  renderer.render(scene, camera);
-  requestAnimationFrame(loop);
+function openMasterModal() {
+  syncMasterModalView();
+  $('#master-err').hidden = true;
+  $('#master-modal').hidden = false;
+  if (!access.isMaster()) $<HTMLInputElement>('#master-pass').focus();
 }
 
+function openUpgradeModal(subtitle?: string) {
+  if (subtitle) $('#upgrade-subtitle').textContent = subtitle;
+  $('#upgrade-err').hidden = true;
+  $('#upgrade-modal').hidden = false;
+}
+
+// ---------- Event Listeners ----------
+function bindEvents() {
+  window.addEventListener('resize', () => pipeline.resize(window.innerWidth, window.innerHeight, camera));
+
+  // Category filter tabs
+  document.querySelectorAll<HTMLButtonElement>('#cat-tabs .cat-tab').forEach((tab) => {
+    tab.onclick = () => {
+      selectedCategory = (tab.dataset.cat as VehicleCategory | 'all') ?? 'all';
+      document.querySelectorAll('#cat-tabs .cat-tab').forEach((t) => t.classList.toggle('active', t === tab));
+      renderVehicleList();
+    };
+  });
+
+  // Game Mode selector
+  document.querySelectorAll<HTMLButtonElement>('#mode-select .seg').forEach((btn) => {
+    btn.onclick = () => {
+      selectedMode = (btn.dataset.mode as GameMode) ?? 'breakthrough';
+      document.querySelectorAll('#mode-select .seg').forEach((b) => b.classList.toggle('active', b === btn));
+      syncTierLockUI();
+      rebuildShowroomWorld();
+    };
+  });
+
+  // Speed Trap Tier selector (200 / 300 / 400 / 500 / 600)
+  document.querySelectorAll<HTMLButtonElement>('#tier-select .tier-btn').forEach((btn) => {
+    btn.onclick = () => {
+      const tid = Number(btn.dataset.tier) as TrapTierId;
+      if (!isTierAccessible(tid)) {
+        openUpgradeModal(`Upgrade to unlock TRAP ${tid} (${tid} km/h high-speed barrier tier).`);
+        return;
+      }
+      selectedTier = tid;
+      updateSpotlightUI();
+      rebuildShowroomWorld();
+    };
+  });
+
+  // Tuning Lab toggles & sliders
+  $('#btn-toggle-tune').onclick = () => {
+    const p = $('#tuning-panel');
+    p.hidden = !p.hidden;
+    $('#btn-toggle-tune').textContent = p.hidden ? 'TUNING LAB' : 'HIDE TUNING';
+  };
+  $('#btn-tune-reset').onclick = () => {
+    tuning = defaultTuningFor(selectedVehicle);
+    syncTuningInputs();
+    rebuildShowroomVehicle();
+  };
+
+  const onTuneChange = () => {
+    tuning = {
+      powerStage: $<HTMLSelectElement>('#tune-power').value as PowerStageId,
+      tireCompound: $<HTMLSelectElement>('#tune-tires').value as TireCompoundId,
+      brakeKit: $<HTMLSelectElement>('#tune-brakes').value as BrakeKitId,
+      aeroKit: $<HTMLSelectElement>('#tune-aero').value as AeroKitId,
+      ballastKg: Number($<HTMLInputElement>('#tune-ballast').value),
+      brakeBias: Number($<HTMLInputElement>('#tune-bias').value) / 100,
+      ecmDelete: $<HTMLInputElement>('#tune-ecm').checked,
+      transmission: $<HTMLInputElement>('#tune-manual').checked ? 'manual' : 'auto',
+      bTrainLoad: $<HTMLInputElement>('#tune-btrain').checked,
+    };
+    $('#tune-ballast-val').textContent = `${tuning.ballastKg >= 0 ? '+' : ''}${tuning.ballastKg} kg`;
+    $('#tune-bias-val').textContent = `${Math.round(tuning.brakeBias * 100)}%`;
+    rebuildShowroomVehicle();
+  };
+  ['#tune-power', '#tune-tires', '#tune-brakes', '#tune-aero', '#tune-ballast', '#tune-bias', '#tune-ecm', '#tune-manual', '#tune-btrain'].forEach((s) => {
+    $(s).addEventListener('input', onTuneChange);
+    $(s).addEventListener('change', onTuneChange);
+  });
+
+  // Launch & Daily Canadian Challenge
+  $('#btn-launch').onclick = () => launchRun(randomSeed());
+  $('#btn-daily').onclick = () => {
+    // Deterministic daily seed from UTC YYYYMMDD
+    const d = new Date();
+    const dailySeed = (d.getUTCFullYear() * 10000 + (d.getUTCMonth() + 1) * 100 + d.getUTCDate()) >>> 0;
+    selectedBiome = BIOME_LIST[dailySeed % BIOME_LIST.length].id;
+    selectedTier = 300;
+    selectedMode = 'corridor';
+    renderBiomeList();
+    syncTierLockUI();
+    launchRun(dailySeed);
+  };
+
+  // Top bar utilities
+  $('#btn-quality').onclick = () => {
+    const order: QualityTier[] = ['low', 'medium', 'high', 'ultra'];
+    const next = order[(order.indexOf(qualityTier) + 1) % order.length];
+    applyQuality(next);
+    if (screen === 'garage') rebuildShowroomWorld();
+  };
+  $('#btn-audio').onclick = () => {
+    audio.setMuted(!audio.muted);
+    $('#btn-audio').textContent = audio.muted ? 'SFX: OFF' : 'SFX: ON';
+  };
+  $('#btn-access-pill').onclick = () => {
+    if (access.isMaster() && !access.state.previewFreeMode) openMasterModal();
+    else openUpgradeModal();
+  };
+  $('#btn-master-trigger').onclick = openMasterModal;
+  $('#btn-hud-garage').onclick = returnToGarage;
+
+  // Verdict actions
+  $('#btn-again').onclick = () => launchRun(randomSeed());
+  $('#btn-replay').onclick = () => launchRun(currentSeed, lastInputLog.length ? lastInputLog : undefined);
+  $('#btn-clip').onclick = recordVerticalClip;
+  $('#btn-verdict-garage').onclick = returnToGarage;
+  $('#btn-share').onclick = async () => {
+    await navigator.clipboard.writeText(location.href).catch(() => {});
+    $('#btn-share').textContent = 'Seed Link Copied!';
+    setTimeout(() => ($('#btn-share').textContent = 'Copy Seed Link'), 1800);
+  };
+
+  // Master Modal events
+  $('#btn-master-close').onclick = () => ($('#master-modal').hidden = true);
+  $('#btn-master-submit').onclick = async () => {
+    const pass = $<HTMLInputElement>('#master-pass').value;
+    const res = await access.loginMaster(pass);
+    if (res.ok) {
+      $<HTMLInputElement>('#master-pass').value = '';
+      $('#master-err').hidden = true;
+      syncMasterModalView();
+    } else {
+      const err = $('#master-err');
+      err.textContent = res.error ?? 'Authentication failed';
+      err.hidden = false;
+    }
+  };
+  $<HTMLInputElement>('#master-pass').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') $('#btn-master-submit').click();
+  });
+  $<HTMLInputElement>('#master-preview-free').onchange = (e) => {
+    access.setPreviewFreeMode((e.target as HTMLInputElement).checked);
+  };
+  $<HTMLSelectElement>('#master-force-surface').onchange = (e) => {
+    const val = (e.target as HTMLSelectElement).value;
+    forcedSurface = val ? (val as Surface) : undefined;
+  };
+  $('#btn-master-open-upgrade').onclick = () => {
+    $('#master-modal').hidden = true;
+    openUpgradeModal();
+  };
+  $('#btn-master-logout').onclick = async () => {
+    await access.logout();
+    syncMasterModalView();
+  };
+
+  // Upgrade Modal events (Paddle hosted redirect)
+  $('#btn-upgrade-close').onclick = () => ($('#upgrade-modal').hidden = true);
+  document.querySelectorAll<HTMLButtonElement>('.btn-checkout').forEach((btn) => {
+    btn.onclick = async () => {
+      const plan = btn.dataset.plan as 'pro_monthly' | 'pro_annual' | 'founder_forever';
+      const res = await access.startCheckout(plan);
+      if (res.url) {
+        window.location.assign(res.url);
+      } else {
+        const err = $('#upgrade-err');
+        err.textContent = res.error ?? 'Checkout not yet wired.';
+        err.hidden = false;
+      }
+    };
+  });
+
+  // Live Keyboard Hotkeys
+  input.onCameraCycle = () => {
+    camMode = CAM_ORDER[(CAM_ORDER.indexOf(camMode) + 1) % CAM_ORDER.length];
+    updateCamPill();
+  };
+  input.onReset = () => {
+    if (screen === 'driving' || screen === 'verdict') launchRun(currentSeed);
+  };
+  input.onSlowMoToggle = () => {
+    if (screen === 'driving') manualSlowMo = !manualSlowMo;
+  };
+  input.onTransmissionToggle = () => {
+    tuning.transmission = tuning.transmission === 'auto' ? 'manual' : 'auto';
+    syncTuningInputs();
+  };
+  input.onHelpToggle = () => {
+    const kh = $('#hud-keys');
+    kh.hidden = !kh.hidden;
+  };
+  input.onMasterShortcut = openMasterModal;
+}
+
+// ---------- Main Real-Time 60 FPS Render + 240 Hz Fixed Jolt Loop ----------
+let lastNow = performance.now();
+function frameLoop(now: number) {
+  requestAnimationFrame(frameLoop);
+  const realDt = Math.min(0.05, Math.max(0.001, (now - lastNow) / 1000));
+  lastNow = now;
+  const timeS = now * 0.001;
+
+  // Automatic FPS Watchdog (protects low-end laptops/phones from stuttering)
+  if (screen === 'driving' && realDt > 0.044) {
+    fpsLowStreak += realDt;
+    if (fpsLowStreak > 3.5 && qualityTier !== 'low') {
+      fpsLowStreak = 0;
+      const down: QualityTier = qualityTier === 'ultra' ? 'high' : qualityTier === 'high' ? 'medium' : 'low';
+      applyQuality(down);
+    }
+  } else {
+    fpsLowStreak = Math.max(0, fpsLowStreak - realDt * 0.5);
+  }
+
+  if (screen === 'driving' && sim && vehicleVis && world) {
+    // Cinematic auto-slow-mo right at barrier impact!
+    let timeScale = manualSlowMo ? 0.2 : 1.0;
+    if (autoSlowTimer > 0) {
+      autoSlowTimer = Math.max(0, autoSlowTimer - realDt);
+      timeScale = Math.min(timeScale, 0.16);
+    }
+
+    accumulator = Math.min(0.08, accumulator + realDt * timeScale);
+    const raw = input.poll();
+    let stepped = false;
+    while (accumulator >= DT) {
+      sim.stepFixed(raw);
+      accumulator -= DT;
+      stepped = true;
+    }
+
+    if (stepped) {
+      const snap = sim.snapshot();
+      latestSnap = snap;
+      vehicleVis.update(snap, timeS);
+      world.syncFromSnapshot(snap, realDt * timeScale, timeS, camera.position);
+      audio.update(snap, timeScale);
+      updateHud(snap, timeScale);
+
+      // Radar Gantry Flash & Audio Ping
+      if (!radarFlashed && snap.radarKmh !== null) {
+        radarFlashed = true;
+        const clocked = snap.radarKmh >= sim.tier.targetKmh;
+        world.setRadarDisplay('CLOCKED KM/H', snap.radarKmh.toFixed(0), clocked ? '#ef4444' : '#ffb000');
+        audio.playRadarPing(clocked);
+      }
+      world.radarLight.intensity = radarFlashed && snap.radarTime !== null && snap.t - snap.radarTime < 0.35 ? 550 : 0;
+
+      // Barrier Impact Slow-Mo, Audio Crunch, Rumble & Adrenaline Flash
+      if (!impactAudioPlayed && snap.impactTime !== null) {
+        impactAudioPlayed = true;
+        autoSlowTimer = 1.65;
+        damageFlash = 1.0;
+        audio.playCrash((snap.impactEnergyJ ?? 2e6) / 1e6, snap.brokeBarrier);
+        input.triggerRumble(1.0, 0.9, 320);
+      } else if (snap.absActive || snap.onShoulder || snap.blownWheel >= 0) {
+        input.triggerRumble(snap.blownWheel >= 0 ? 0.6 : 0.15, snap.absActive ? 0.45 : 0.3, 60);
+      }
+
+      if (snap.finished) {
+        showVerdict(snap);
+      }
+    }
+  }
+
+  damageFlash = Math.max(0, damageFlash - realDt * 2.2);
+  updateCamera(realDt, latestSnap, timeS);
+
+  const speedKmh = screen === 'driving' && latestSnap ? latestSnap.speedKmh : 0;
+  const rainVal = BIOMES[selectedBiome].weather === 'rain' ? 0.85 : 0;
+  pipeline.updateFX(speedKmh, rainVal, damageFlash, timeS);
+  pipeline.render(scene, camera);
+}
+
+// ---------- Boot ----------
 (async () => {
-  await initPhysics();
-  renderGarage();
-  requestAnimationFrame(loop);
+  applyQuality(qualityTier);
+  bindEvents();
+  input.attach();
+  await access.bootstrap();
+  JoltRef = await initPhysics();
+
+  // Check URL deep-link (?v=...&b=...&t=...&m=...&s=...) or /master route
   const params = new URLSearchParams(location.search);
-  const v = vehicleById(params.get('v') ?? '');
-  const s = Number(params.get('s'));
-  if (v && Number.isFinite(s) && params.get('s')) launch(v, s >>> 0);
-  // expose for automated checks
-  (window as unknown as { trap300: object }).trap300 = { simulate, VEHICLES, getRun: () => run };
+  const vParam = vehicleById(params.get('v') ?? '');
+  const bParam = params.get('b') as BiomeId | null;
+  const tParam = Number(params.get('t')) as TrapTierId;
+  const mParam = params.get('m') as GameMode | null;
+  const sParam = Number(params.get('s'));
+
+  if (vParam) {
+    selectedVehicle = vParam;
+    tuning = defaultTuningFor(vParam);
+  }
+  if (bParam && bParam in BIOMES) selectedBiome = bParam;
+  if (tParam in TRAP_TIERS) selectedTier = tParam;
+  if (mParam && ['breakthrough', 'braking', 'corridor', 'classic'].includes(mParam)) selectedMode = mParam;
+
+  syncTuningInputs();
+  renderVehicleList();
+  renderBiomeList();
+  rebuildShowroomWorld();
+  requestAnimationFrame(frameLoop);
+
+  if (location.pathname === '/master') {
+    openMasterModal();
+  } else if (vParam && Number.isFinite(sParam) && params.get('s')) {
+    launchRun(sParam >>> 0);
+  }
+
+  // Expose telemetry/test handle for automated QA
+  (window as unknown as { trap300: object }).trap300 = {
+    VEHICLES,
+    BIOMES,
+    TRAP_TIERS,
+    launchRun,
+    returnToGarage,
+    getSnapshot: () => latestSnap,
+    getAccess: () => access.state,
+  };
 })();
