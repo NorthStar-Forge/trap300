@@ -11,6 +11,15 @@
     <meta property="og:title" content="TRAP 300 — Pick a ride. Physics decides." />
     <meta property="og:description" content="200 to 600 km/h Canadian highway speed traps, Braking Zone 0-X-0 challenges, and real Jolt 240 Hz vehicle physics in your browser." />
     <meta property="og:type" content="website" />
+    <script type="importmap">
+      {
+        "imports": {
+          "three": "https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js",
+          "three/examples/jsm/": "https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/",
+          "jolt-physics/wasm-compat": "https://cdn.jsdelivr.net/npm/jolt-physics@1.1.2/dist/jolt-physics.wasm.js"
+        }
+      }
+    </script>
   </head>
   <body>
     <canvas id="scene"></canvas>

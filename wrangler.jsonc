@@ -3,29 +3,33 @@
   // Completely decoupled from northstarforge.dev (zero blast radius on main site).
   "name": "trap300",
   "main": "./worker/index.ts",
-  "compatibility_date": "2026-12-01",
+  "compatibility_date": "2026-12-28",
   "compatibility_flags": ["nodejs_compat"],
+  "observability": {
+    "enabled": true,
+    "traces": {
+      "enabled": true
+    }
+  },
   "assets": {
     "directory": "./dist",
     "binding": "ASSETS",
     "not_found_handling": "single-page-application",
     "run_worker_first": ["/api/*"]
   },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "trap300-prod",
+      "database_id": "29765329-97f1-4d14-8838-8a11b266969b"
+    }
+  ],
   "vars": {
     "ENVIRONMENT": "production",
     "FREE_DAILY_SECONDS": "900"
-  },
-  // Production secrets (NEVER commit here — upload with `npx wrangler secret put <NAME>`):
+  }
+  // Production secrets (NEVER commit here — set via Cloudflare Worker Secrets):
   // MASTER_PASSPHRASE_HASH, MASTER_PEPPER, SESSION_SIGNING_KEY,
   // PADDLE_API_KEY, PADDLE_WEBHOOK_SECRET,
   // PADDLE_PRICE_MONTHLY, PADDLE_PRICE_ANNUAL, PADDLE_PRICE_FOUNDER
-  "env": {
-    "staging": {
-      "name": "trap300-staging",
-      "vars": {
-        "ENVIRONMENT": "staging",
-        "FREE_DAILY_SECONDS": "900"
-      }
-    }
-  }
 }
