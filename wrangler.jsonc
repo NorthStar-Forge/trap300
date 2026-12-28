@@ -26,6 +26,7 @@
   ],
   "vars": {
     "ENVIRONMENT": "production",
+    "PAYWALL_ENABLED": "false",
     "FREE_DAILY_SECONDS": "900"
   }
   // Production secrets (NEVER commit here — set via Cloudflare Worker Secrets):

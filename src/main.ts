@@ -89,6 +89,9 @@ const access = new AccessClient((s) => {
   } else if (s.role === 'master' && !s.previewFreeMode) {
     pill.textContent = 'MASTER · UNLIMITED';
     pill.className = 'chip master-on';
+  } else if (!s.paywallEnabled && !s.previewFreeMode) {
+    pill.textContent = 'OPEN DEV BUILD';
+    pill.className = 'chip master-on';
   } else if (s.role === 'pro' && !s.previewFreeMode) {
     pill.textContent = 'PRO · UNLIMITED';
     pill.className = 'chip master-on';
@@ -791,8 +794,13 @@ function bindEvents() {
     $('#btn-audio').textContent = audio.muted ? 'SFX: OFF' : 'SFX: ON';
   };
   $('#btn-access-pill').onclick = () => {
-    if (access.isMaster() && !access.state.previewFreeMode) openMasterModal();
-    else openUpgradeModal();
+    if (!access.state.paywallEnabled && !access.state.previewFreeMode) {
+      openMasterModal();
+    } else if (access.isMaster() && !access.state.previewFreeMode) {
+      openMasterModal();
+    } else {
+      openUpgradeModal();
+    }
   };
   $('#btn-master-trigger').onclick = openMasterModal;
   $('#btn-hud-garage').onclick = returnToGarage;

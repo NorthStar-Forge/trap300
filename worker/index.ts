@@ -25,6 +25,7 @@ export interface Env {
   ASSETS: Fetcher;
   DB?: D1Database;
   ENVIRONMENT?: string; // 'development' ONLY in local gitignored .dev.vars
+  PAYWALL_ENABLED?: string; // 'false' while in development; flip to 'true' at commercial launch!
   FREE_DAILY_SECONDS?: string;
   MASTER_PASSPHRASE_HASH?: string; // format: "saltHex:scryptKeyHex" (set via `wrangler secret put`)
   MASTER_DEV_PASSPHRASE?: string;  // ONLY in local gitignored .dev.vars for local testing!
@@ -206,6 +207,7 @@ export default {
     }
 
     const localDev = isLocalDev(req, env);
+    const paywallEnabled = env.PAYWALL_ENABLED === 'true';
     const cNames = cookieNames(req);
 
     // --- GET /api/auth/me ---
@@ -214,13 +216,15 @@ export default {
       const quota = await getRemainingSeconds(env, sess.subjectId);
       const hdrs: Record<string, string> = {};
       if (sess.setCookieHeader) hdrs['Set-Cookie'] = sess.setCookieHeader;
+      const unlimited = !paywallEnabled || sess.unlimited;
       return json(
         {
           role: sess.role,
-          unlimited: sess.unlimited,
+          paywallEnabled,
+          unlimited,
           email: sess.email,
           dailyLimitSec: quota.dailyLimitSec,
-          remainingSec: sess.unlimited ? quota.dailyLimitSec : quota.remainingSec,
+          remainingSec: unlimited ? quota.dailyLimitSec : quota.remainingSec,
           resetAtUtc: nextUtcMidnightIso(),
         },
         200,
@@ -316,7 +320,7 @@ export default {
       const hdrs: Record<string, string> = {};
       if (sess.setCookieHeader) hdrs['Set-Cookie'] = sess.setCookieHeader;
 
-      if (!sess.unlimited && quota.remainingSec <= 0) {
+      if (paywallEnabled && !sess.unlimited && quota.remainingSec <= 0) {
         return json({ error: 'Daily free limit reached', reason: 'DAILY_LIMIT', resetAtUtc: nextUtcMidnightIso() }, 402, hdrs);
       }
 

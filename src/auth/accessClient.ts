@@ -8,6 +8,7 @@ export type UserRole = 'guest' | 'player' | 'pro' | 'master';
 
 export interface AccessState {
   role: UserRole;
+  paywallEnabled: boolean; // false during pre-launch dev -> 100% unrestricted everywhere!
   unlimited: boolean;
   devBypass: boolean;
   previewFreeMode: boolean; // lets Master test the free-tier UX & upgrade flow anytime!
@@ -31,7 +32,8 @@ function nextUtcMidnightIso(): string {
 export class AccessClient {
   state: AccessState = {
     role: LOCAL_DEV_UNLOCK ? 'master' : 'guest',
-    unlimited: LOCAL_DEV_UNLOCK,
+    paywallEnabled: false,
+    unlimited: true,
     devBypass: LOCAL_DEV_UNLOCK,
     previewFreeMode: false,
     dailyLimitSec: FREE_DAILY_SECONDS,
@@ -56,6 +58,7 @@ export class AccessClient {
 
   isUnlocked(): boolean {
     if (this.state.previewFreeMode) return false;
+    if (!this.state.paywallEnabled) return true;
     return this.state.unlimited || this.state.role === 'master' || this.state.role === 'pro';
   }
 
@@ -91,10 +94,12 @@ export class AccessClient {
       const res = await fetch('/api/auth/me', { credentials: 'same-origin' });
       if (res.ok) {
         const data = await res.json();
+        const paywallEnabled = Boolean(data.paywallEnabled);
         this.state = {
           ...this.state,
           role: data.role ?? 'guest',
-          unlimited: Boolean(data.unlimited),
+          paywallEnabled,
+          unlimited: !paywallEnabled || Boolean(data.unlimited),
           devBypass: false,
           dailyLimitSec: data.dailyLimitSec ?? FREE_DAILY_SECONDS,
           remainingSec: data.remainingSec ?? FREE_DAILY_SECONDS,
@@ -103,8 +108,8 @@ export class AccessClient {
         };
       }
     } catch {
-      // Static preview fallback when Worker API is not attached
-      this.loadLocalFallbackQuota();
+      this.state.paywallEnabled = false;
+      this.state.unlimited = true;
     }
     this.emit();
     return this.state;

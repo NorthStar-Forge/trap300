@@ -95,21 +95,21 @@ export function buildCanadianWorld(
   const envRT = pmrem.fromScene(envScene, 0.02);
   scene.environment = envRT.texture;
   scene.background = new THREE.Color(biome.fogColor);
-  scene.fog = new THREE.FogExp2(biome.fogColor, biome.weather === 'snow' ? 0.0016 : biome.weather === 'rain' ? 0.00125 : 0.00058);
+  scene.fog = new THREE.FogExp2(biome.fogColor, biome.weather === 'snow' ? 0.0011 : biome.weather === 'rain' ? 0.00085 : 0.00032);
   pmrem.dispose();
 
   // --- Atmospheric Lighting ---
   const isNight = Boolean(biome.hasAurora);
   const hemi = new THREE.HemisphereLight(
-    isNight ? 0x38bdf8 : biome.weather === 'rain' ? 0x9fb2c2 : 0xffe8d2,
+    isNight ? 0x38bdf8 : biome.weather === 'rain' ? 0x9fb2c2 : 0xe2ecff,
     biome.groundColor,
-    isNight ? 0.72 : 1.05,
+    isNight ? 0.65 : 0.78,
   );
   root.add(hemi);
 
   const sun = new THREE.DirectionalLight(
-    isNight ? 0x93c5fd : biome.sunElevation < 12 ? 0xffcf9e : 0xfff7ed,
-    isNight ? 0.9 : biome.weather === 'rain' ? 1.25 : 2.35,
+    isNight ? 0x93c5fd : biome.sunElevation < 12 ? 0xffd7ad : 0xfff7ed,
+    isNight ? 0.85 : biome.weather === 'rain' ? 1.1 : 1.85,
   );
   sun.castShadow = shadowsEnabled;
   sun.shadow.mapSize.set(shadowSize, shadowSize);
