@@ -1,0 +1,31 @@
+/* Placeholder styling for the prototype. The real look comes from the Juice design (AB-55). */
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; overflow: hidden; background: #000; color: #fff; font-family: system-ui, sans-serif; }
+#scene { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+[hidden] { display: none !important; }
+.panel { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); background: rgba(10, 12, 14, 0.82); padding: 28px; border-radius: 10px; width: min(560px, 92vw); }
+.panel.small { width: auto; }
+h1 { margin: 0; font-size: 44px; letter-spacing: 0.04em; }
+.tag { margin: 4px 0 12px; opacity: 0.8; }
+.rules { font-size: 14px; opacity: 0.7; }
+#vehicles { display: grid; gap: 8px; margin-top: 16px; }
+.vehicle { display: grid; gap: 2px; text-align: left; padding: 12px 14px; background: #1c2126; color: #fff; border: 1px solid #2c333a; border-radius: 8px; cursor: pointer; font: inherit; }
+.vehicle:hover { border-color: #ffb000; }
+.vehicle span { opacity: 0.75; font-size: 14px; }
+.vehicle em { font-style: normal; font-size: 12px; opacity: 0.55; }
+#hud { position: fixed; inset: 0; pointer-events: none; padding: 18px; }
+.hud-top { display: flex; justify-content: space-between; font-size: 14px; opacity: 0.85; text-shadow: 0 1px 3px #000; }
+.hud-speed { position: absolute; right: 24px; bottom: 20px; font-size: 64px; font-weight: 700; text-shadow: 0 2px 8px #000; }
+.hud-speed small { font-size: 18px; margin-left: 6px; }
+#dist { position: absolute; left: 24px; bottom: 28px; font-size: 18px; text-shadow: 0 1px 4px #000; }
+#rate { position: absolute; left: 50%; top: 18px; transform: translateX(-50%); font-weight: 700; letter-spacing: 0.1em; color: #ffb000; text-shadow: 0 1px 4px #000; }
+#v-title { margin: 0 0 6px; font-size: 40px; }
+#v-title[data-v="BROKE IT"] { color: #34c759; }
+#v-title[data-v="BRUTE FORCE"] { color: #ffcc00; }
+#v-title[data-v="CLOCKED, BOUNCED"] { color: #ff9500; }
+#v-title[data-v="DENIED"], #v-title[data-v="DNF"] { color: #ff3b30; }
+dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 16px; }
+dt { opacity: 0.65; } dd { margin: 0; font-weight: 600; }
+.muted { opacity: 0.55; font-size: 13px; }
+.actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.actions button { padding: 10px 14px; border-radius: 6px; border: 0; background: #ffb000; color: #111; font: inherit; font-weight: 600; cursor: pointer; }
