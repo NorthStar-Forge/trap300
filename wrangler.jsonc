@@ -1,6 +1,31 @@
 {
-  // Static site on Cloudflare for trap300.northstarforge.dev
+  // Isolated Cloudflare Worker + Static Assets for trap300.northstarforge.dev
+  // Completely decoupled from northstarforge.dev (zero blast radius on main site).
   "name": "trap300",
+  "main": "./worker/index.ts",
   "compatibility_date": "2026-12-01",
-  "assets": { "directory": "./dist", "not_found_handling": "single-page-application" }
+  "compatibility_flags": ["nodejs_compat"],
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
+  "vars": {
+    "ENVIRONMENT": "production",
+    "FREE_DAILY_SECONDS": "900"
+  },
+  // Production secrets (NEVER commit here — upload with `npx wrangler secret put <NAME>`):
+  // MASTER_PASSPHRASE_HASH, MASTER_PEPPER, SESSION_SIGNING_KEY,
+  // PADDLE_API_KEY, PADDLE_WEBHOOK_SECRET,
+  // PADDLE_PRICE_MONTHLY, PADDLE_PRICE_ANNUAL, PADDLE_PRICE_FOUNDER
+  "env": {
+    "staging": {
+      "name": "trap300-staging",
+      "vars": {
+        "ENVIRONMENT": "staging",
+        "FREE_DAILY_SECONDS": "900"
+      }
+    }
+  }
 }

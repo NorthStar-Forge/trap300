@@ -1,0 +1,11 @@
+# Copy to .dev.vars (NEVER commit .dev.vars to git!)
+# Used ONLY by local `wrangler dev` on localhost.
+ENVIRONMENT=development
+MASTER_DEV_PASSPHRASE=replace_me_locally
+SESSION_SIGNING_KEY=dev-only-random-string-change-in-prod
+
+# For production on trap300.northstarforge.dev, generate a salted scrypt hash
+# with `node scripts/hash-master.mjs` and upload via:
+#   npx wrangler secret put MASTER_PASSPHRASE_HASH
+#   npx wrangler secret put MASTER_PEPPER
+#   npx wrangler secret put SESSION_SIGNING_KEY
