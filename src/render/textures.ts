@@ -149,11 +149,11 @@ export function createAsphaltPBR(wetness: number, isSnowy: boolean): AsphaltPBR 
   ag.fillRect(26, 0, 10, h);
   ag.fillRect(w - 36, 0, 10, h);
 
-  // Yellow centerline (solid left + dashed passing right)
-  ag.fillStyle = '#f2b71d';
+  // Yellow centerline (solid left + crisp high-frequency 3m/6m passing dashes for high speed sensation!)
+  ag.fillStyle = '#f5be18';
   ag.fillRect(w / 2 - 11, 0, 8, h);
-  for (let y = 0; y < h; y += 256) {
-    ag.fillRect(w / 2 + 4, y + 20, 8, 128);
+  for (let y = 0; y < h; y += 512) {
+    ag.fillRect(w / 2 + 4, y + 32, 9, 180);
   }
 
   // Painted lines have slightly higher roughness unless soaked
@@ -443,16 +443,64 @@ export function createBrakingApronTexture(): THREE.CanvasTexture {
   c.width = 512;
   c.height = 256;
   const g = c.getContext('2d')!;
-  g.fillStyle = '#181b20';
+  g.fillStyle = 'rgba(6, 78, 59, 0.72)';
   g.fillRect(0, 0, 512, 256);
+
+  // Glowing emerald S-Rank Target Stop Box border + chevrons
+  g.strokeStyle = '#10b981';
+  g.lineWidth = 14;
+  g.strokeRect(7, 7, 498, 242);
+
+  g.fillStyle = 'rgba(16, 185, 129, 0.24)';
+  for (let x = 32; x < 460; x += 88) {
+    g.fillRect(x, 20, 44, 216);
+  }
+
+  // Checkered final stop line right at the wall edge (right side = +X toward barrier)
   const sq = 32;
   for (let y = 0; y < 256; y += sq) {
-    for (let x = 0; x < 512; x += sq) {
-      g.fillStyle = ((x / sq + y / sq) % 2 === 0) ? '#ef4444' : '#f8fafc';
-      g.fillRect(x, y, sq, sq);
-    }
+    g.fillStyle = (y / sq) % 2 === 0 ? '#ef4444' : '#f8fafc';
+    g.fillRect(512 - 36, y, 36, sq);
   }
+
+  g.save();
+  g.translate(245, 128);
+  g.fillStyle = '#ecfdf5';
+  g.textAlign = 'center';
+  g.textBaseline = 'middle';
+  g.font = '900 54px system-ui, -apple-system, sans-serif';
+  g.fillText('S-RANK STOP ZONE', 0, 0);
+  g.restore();
+
   const t = new THREE.CanvasTexture(c);
   t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+export function createBrakeBoardTexture(meters: number): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = 512;
+  c.height = 320;
+  const g = c.getContext('2d')!;
+  const isUrgent = meters <= 100;
+  g.fillStyle = isUrgent ? '#dc2626' : '#0f172a';
+  g.fillRect(0, 0, 512, 320);
+  g.strokeStyle = isUrgent ? '#fef08a' : '#38bdf8';
+  g.lineWidth = 18;
+  g.strokeRect(12, 12, 488, 296);
+
+  g.fillStyle = '#ffffff';
+  g.textAlign = 'center';
+  g.textBaseline = 'middle';
+  g.font = '900 162px ui-monospace, SFMono-Regular, Menlo, monospace';
+  g.fillText(`${meters}m`, 256, 152);
+
+  g.fillStyle = isUrgent ? '#fef08a' : '#94a3b8';
+  g.font = '800 40px system-ui, sans-serif';
+  g.fillText('BRAKE MARKER', 256, 266);
+
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = 8;
   return t;
 }

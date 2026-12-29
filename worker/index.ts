@@ -394,7 +394,7 @@ export default {
         // Save deterministic run summary
         await env.DB.prepare(
           `INSERT INTO runs (id, user_id, vehicle_id, biome_id, tier_id, mode, seed, sim_version, verdict, radar_kmh, impact_energy_j, stop_margin_m, is_ranked, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, '2.0.0-jolt', ?, ?, ?, ?, ?, ?)`,
+           VALUES (?, ?, ?, ?, ?, ?, ?, '3.0.0-braking', ?, ?, ?, ?, ?, ?)`,
         )
           .bind(
             randomBytes(10).toString('hex'),

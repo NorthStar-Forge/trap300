@@ -1,97 +1,154 @@
-// Headless Jolt Physics WASM verification suite:
-// Tests Canadian vehicle fleet across Trap 200/300/500/600, Braking Zone (0-X-0),
-// steering response, semi ECM limiter delete, and bit-exact determinism!
+// Headless Jolt Physics WASM Verification Suite for TRAP 300 v3:
+// Verifies:
+// 1. Explosive Auto-Launch (0 -> 300 km/h in ~4.5s, 0 -> 600 km/h in ~6s — zero slow crawls!)
+// 2. [SPACEBAR] Mechanical Threshold Braking vs Wheel Lockup (ABS OFF) vs ABS ON
+// 3. Real Tire Pressure (PSI vs Optimal PSI), Under-Inflated Blowout, Rotor Fade & 36.3t Air-Brake Lag
+// 4. Bit-exact determinism & input-stream replay
 
 import { initPhysics, JoltSimulation, simulateHeadless } from '../src/sim/joltSim.ts';
-import { defaultTuningFor, VEHICLES, vehicleById } from '../src/sim/vehicles.ts';
+import { defaultTuningFor, diagnoseTirePressure, resolveVehicleSpec, VEHICLES, vehicleById } from '../src/sim/vehicles.ts';
 
 await initPhysics();
 
-console.log('=== 1. TRAP 300 CLASSIC FLEET BENCHMARK (Northern Shield) ===');
-const testIds = ['kuroda-pulse', 'boreal-b150', 'voltaic-spulse', 'nordik-valkyrie', 'timberline-w990'];
-for (const id of testIds) {
-  const v = vehicleById(id)!;
-  const { final, elapsedMs } = await simulateHeadless(v, 42, { biomeId: 'shield', tierId: 300, mode: 'classic', maxSeconds: 140 });
+console.log('=== 1. AUTO-LAUNCH & OPTIMAL THRESHOLD BRAKING BENCHMARK (TRAP 300 · ONTARIO BOREAL) ===');
+for (const v of VEHICLES) {
+  const optDiag = diagnoseTirePressure(v, defaultTuningFor(v), 'shield');
+  const tune = { ...defaultTuningFor(v), tirePsi: optDiag.optimalPsi, absOn: false };
+  const eff = resolveVehicleSpec(v, tune, 'shield', 300);
+  // Brake at ideal marker before barrier, modulating Spacebar inside Optimal Threshold window!
+  const brakeTriggerDist = Math.min(340, Math.max(150, eff.predictedStopDistM + 10));
+  const { final, elapsedMs } = await simulateHeadless(v, 42, {
+    tuning: tune,
+    biomeId: 'shield',
+    tierId: 300,
+    mode: 'braking',
+    maxSeconds: 25,
+    controlFn: (s) => {
+      if (s.radarKmh !== null && s.distanceToWallM <= brakeTriggerDist) {
+        // Pump Spacebar to stay right inside [optimalZoneMin, optimalZoneMax]!
+        const target = (s.optimalZoneMin + s.optimalZoneMax) * 0.5;
+        return { brakeKey: s.brakeDemand < target };
+      }
+      return { brakeKey: false };
+    },
+  });
   console.log(
-    `${v.name.padEnd(22)} | radar=${(final.radarKmh?.toFixed(1) ?? '—').padStart(5)} km/h ` +
-      `impact=${(final.impactKmh?.toFixed(1) ?? '—').padStart(5)} km/h ` +
-      `E=${final.impactEnergyJ ? (final.impactEnergyJ / 1e6).toFixed(2).padStart(5) : '    —'} MJ ` +
-      `-> ${(final.verdict ?? 'NONE').padEnd(17)} (${final.t.toFixed(1)}s, sim ${elapsedMs.toFixed(0)}ms)`,
+    `${`${v.make} ${v.name}`.slice(0, 26).padEnd(26)} | ` +
+      `launch=${(final.radarTime?.toFixed(2) ?? '—').padStart(4)}s @ ${(final.radarKmh?.toFixed(0) ?? '—').padStart(3)} km/h | ` +
+      `pred=${String(eff.predictedStopDistM).padStart(3)}m actual=${(final.stoppingDistM?.toFixed(0) ?? 'CRASH').padStart(5)}m ` +
+      `margin=${(final.stopMarginM?.toFixed(1) ?? '0.0').padStart(5)}m | ` +
+      `G=${final.peakDecelG.toFixed(2)}g rotor=${final.peakRotorTempC.toFixed(0).padStart(3)}°C -> [${final.rank}] ${final.verdict} (${elapsedMs.toFixed(0)}ms)`,
   );
 }
 
-console.log('\n=== 2. MULTI-SPEED TRAPS (200 / 500 / 600 km/h) & SEMI ECM DELETE ===');
+console.log('\n=== 2. SPACEBAR MECHANICS: THRESHOLD MODULATION vs FULL WHEEL LOCKUP vs BAD TIRE PSI ===');
 {
-  // Trap 200 with tuned Boreal B-150 (ECM delete)
-  const b150 = vehicleById('boreal-b150')!;
-  const b150Tune = { ...defaultTuningFor(b150), ecmDelete: true, powerStage: 'stage1' as const };
-  const r200 = await simulateHeadless(b150, 7, { tuning: b150Tune, biomeId: 'shield', tierId: 200, mode: 'classic' });
-  console.log(`TRAP 200 · B-150 Tuned  | radar=${r200.final.radarKmh?.toFixed(1)} km/h E=${((r200.final.impactEnergyJ ?? 0) / 1e6).toFixed(2)} MJ -> ${r200.final.verdict}`);
+  const ferrari = vehicleById('ferrari-458')!;
+  const optPsi = diagnoseTirePressure(ferrari, defaultTuningFor(ferrari), 'shield').optimalPsi;
 
-  // Semi ECM Limiter Delete + 63.5t B-Train!
-  const semi = vehicleById('timberline-w990')!;
-  const semiTune = { ...defaultTuningFor(semi), ecmDelete: true, bTrainLoad: true };
-  const rSemi = await simulateHeadless(semi, 42, { tuning: semiTune, biomeId: 'shield', tierId: 300, mode: 'classic', maxSeconds: 140 });
-  console.log(`TRAP 300 · 63.5t B-Train| radar=${rSemi.final.radarKmh?.toFixed(1)} km/h E=${((rSemi.final.impactEnergyJ ?? 0) / 1e6).toFixed(2)} MJ -> ${rSemi.final.verdict}`);
-
-  // Trap 600 on Saskatchewan Prairie Straightaway with Northstar Afterburner J-600!
-  const jet = vehicleById('northstar-j600')!;
-  const r600 = await simulateHeadless(jet, 99, { biomeId: 'prairie', tierId: 600, mode: 'classic', maxSeconds: 65 });
-  console.log(`TRAP 600 · J-600 Prairie| radar=${r600.final.radarKmh?.toFixed(1)} km/h peak=${r600.final.peakSpeedKmh.toFixed(1)} km/h E=${((r600.final.impactEnergyJ ?? 0) / 1e6).toFixed(2)} MJ -> ${r600.final.verdict}`);
-}
-
-console.log('\n=== 3. INTERACTIVE BRAKING ZONE (0-300-0) & KEYBOARD STEERING TEST ===');
-{
-  const valk = vehicleById('nordik-valkyrie')!;
-  const rBrake = await simulateHeadless(valk, 42, {
+  // A: Optimal PSI + Modulated Spacebar Threshold (ABS OFF)
+  const rThreshold = await simulateHeadless(ferrari, 77, {
+    tuning: { ...defaultTuningFor(ferrari), tirePsi: optPsi, absOn: false },
     biomeId: 'shield',
     tierId: 300,
     mode: 'braking',
     controlFn: (s) => {
-      if (s.radarKmh !== null) {
-        return { throttle: 0, brake: 1, boost: false, jakeBrake: true }; // slam brakes + airbrake after radar!
+      if (s.radarKmh !== null && s.distanceToWallM <= 235) {
+        return { brakeKey: s.brakeDemand < (s.optimalZoneMin + s.optimalZoneMax) * 0.5 };
       }
-      return { throttle: 1, brake: 0, boost: true, steer: s.t > 2 && s.t < 2.8 ? -0.4 : 0 };
+      return { brakeKey: false };
+    },
+  });
+
+  // B: Same brake point, ABS OFF, slamming & holding Spacebar 100% (Full Wheel Lockup!)
+  const rLockup = await simulateHeadless(ferrari, 77, {
+    tuning: { ...defaultTuningFor(ferrari), tirePsi: optPsi, absOn: false },
+    biomeId: 'shield',
+    tierId: 300,
+    mode: 'braking',
+    controlFn: (s) => ({ brakeKey: s.radarKmh !== null && s.distanceToWallM <= 235 }),
+  });
+
+  // C: Over-inflated 48 PSI (shrunk contact patch + early lockup!)
+  const rOverPsi = await simulateHeadless(ferrari, 77, {
+    tuning: { ...defaultTuningFor(ferrari), tirePsi: 48, absOn: false },
+    biomeId: 'shield',
+    tierId: 300,
+    mode: 'braking',
+    controlFn: (s) => ({ brakeKey: s.radarKmh !== null && s.distanceToWallM <= 235 }),
+  });
+
+  // D: Critically Under-inflated 20 PSI -> Tire Blowout!
+  const rBlowout = await simulateHeadless(ferrari, 77, {
+    tuning: { ...defaultTuningFor(ferrari), tirePsi: 20, absOn: false },
+    biomeId: 'shield',
+    tierId: 300,
+    mode: 'braking',
+    controlFn: (s) => ({ brakeKey: s.radarKmh !== null && s.distanceToWallM <= 255 }),
+  });
+
+  console.log(`Optimal ${optPsi} PSI + Threshold Pump | stopDist=${rThreshold.final.stoppingDistM?.toFixed(1) ?? 'CRASH'}m margin=${rThreshold.final.stopMarginM?.toFixed(1) ?? '0'}m lockup=${rThreshold.final.lockupTimeS.toFixed(2)}s -> [${rThreshold.final.rank}] ${rThreshold.final.verdict}`);
+  console.log(`Optimal ${optPsi} PSI + 100% Lockup    | stopDist=${rLockup.final.stoppingDistM?.toFixed(1) ?? 'CRASH'}m margin=${rLockup.final.stopMarginM?.toFixed(1) ?? '0'}m lockup=${rLockup.final.lockupTimeS.toFixed(2)}s impact=${rLockup.final.impactKmh?.toFixed(0) ?? '0'} km/h -> [${rLockup.final.rank}] ${rLockup.final.verdict}`);
+  console.log(`Over-Inflated 48 PSI + Slam     | patch=${rOverPsi.final.contactPatchPct}% lockup=${rOverPsi.final.lockupTimeS.toFixed(2)}s impact=${rOverPsi.final.impactKmh?.toFixed(0) ?? '0'} km/h -> [${rOverPsi.final.rank}] ${rOverPsi.final.verdict}`);
+  console.log(`Under-Inflated 20 PSI Blowout   | blownWheel=${rBlowout.final.blownWheel} tireT=${rBlowout.final.tireTempsC[0].toFixed(0)}°C -> [${rBlowout.final.rank}] ${rBlowout.final.verdict}`);
+}
+
+console.log('\n=== 3. MULTI-SPEED TRAPS (600 KM/H STREAMLINER & 36.3T LOADED RIG WALL BREACH) ===');
+{
+  const x600 = vehicleById('northstar-x600')!;
+  const r600 = await simulateHeadless(x600, 99, {
+    biomeId: 'prairie',
+    tierId: 600,
+    mode: 'braking',
+    maxSeconds: 28,
+    controlFn: (s) => {
+      if (s.radarKmh !== null && s.distanceToWallM <= 760) {
+        return { brakeKey: s.brakeDemand < (s.optimalZoneMin + s.optimalZoneMax) * 0.52 };
+      }
+      return { brakeKey: false };
     },
   });
   console.log(
-    `BRAKING 300 · Valkyrie  | radar=${rBrake.final.radarKmh?.toFixed(1)} km/h ` +
-      `stopMargin=${rBrake.final.stopMarginM?.toFixed(1) ?? '—'} m brakeDist=${rBrake.final.brakingDistM?.toFixed(1) ?? '—'} m ` +
-      `rotor=${rBrake.final.rotorTempC.toFixed(0)}°C -> ${rBrake.final.verdict}`,
+    `TRAP 600 · X-600 Streamliner | launch=${r600.final.radarTime?.toFixed(2)}s @ ${r600.final.radarKmh?.toFixed(1)} km/h ` +
+      `chute=${r600.final.chuteDeployed} stopDist=${r600.final.stoppingDistM?.toFixed(0) ?? 'CRASH'}m margin=${r600.final.stopMarginM?.toFixed(1) ?? '0'}m -> [${r600.final.rank}] ${r600.final.verdict}`,
+  );
+
+  const rig = vehicleById('freight-heavy-rig')!;
+  const rRig = await simulateHeadless(rig, 42, {
+    tuning: { ...defaultTuningFor(rig), ballastKg: 17800 }, // 36,300 kg loaded!
+    biomeId: 'shield',
+    tierId: 300,
+    mode: 'breakthrough',
+    maxSeconds: 25,
+  });
+  console.log(
+    `TRAP 300 · 36.3t Heavy Rig   | radar=${rRig.final.radarKmh?.toFixed(1)} km/h E=${((rRig.final.impactEnergyJ ?? 0) / 1e6).toFixed(2)} MJ -> [${rRig.final.rank}] ${rRig.final.verdict}`,
   );
 }
 
-console.log('\n=== 4. BIT-EXACT DETERMINISM CHECK ===');
+console.log('\n=== 4. BIT-EXACT DETERMINISM & INPUT-STREAM REPLAY ===');
 {
-  const v = VEHICLES[7]; // Valkyrie
-  const a = await simulateHeadless(v, 1337, { biomeId: 'prairie', tierId: 400, mode: 'classic' });
-  const b = await simulateHeadless(v, 1337, { biomeId: 'prairie', tierId: 400, mode: 'classic' });
+  const v = vehicleById('lambo-aventador')!;
+  const fn = (s: { radarKmh: number | null; distanceToWallM: number; brakeDemand: number; optimalZoneMax: number }) => ({
+    brakeKey: s.radarKmh !== null && s.distanceToWallM < 250 && s.brakeDemand < s.optimalZoneMax * 0.95,
+  });
+  const a = await simulateHeadless(v, 1337, { biomeId: 'seatosky', tierId: 300, mode: 'braking', controlFn: fn });
+  const b = await simulateHeadless(v, 1337, { biomeId: 'seatosky', tierId: 300, mode: 'braking', controlFn: fn });
   const same =
     a.final.tick === b.final.tick &&
     a.final.chassisPos.every((val, i) => val === b.final.chassisPos[i]) &&
     a.final.radarKmh === b.final.radarKmh;
-  console.log(`determinism: ${same ? 'PASS' : 'FAIL'} (ticks=${a.final.tick}, radar=${a.final.radarKmh?.toFixed(2)} km/h)`);
+  console.log(`determinism: ${same ? 'PASS' : 'FAIL'} (ticks=${a.final.tick}, radar=${a.final.radarKmh?.toFixed(2)} km/h, margin=${a.final.stopMarginM?.toFixed(2)} m)`);
   if (!same) process.exit(1);
-}
 
-// Verify JoltSimulation interactive replay matches original run
-{
   const Jolt = await initPhysics();
-  const v = vehicleById('hokkaido-blizzard')!;
-  const cfg = { vehicle: v, tuning: defaultTuningFor(v), biomeId: 'coquihalla' as const, tierId: 200 as const, mode: 'breakthrough' as const, seed: 55 };
+  const cfg = { vehicle: v, tuning: defaultTuningFor(v), biomeId: 'shield' as const, tierId: 300 as const, mode: 'braking' as const, seed: 55 };
   const s1 = new JoltSimulation(Jolt, cfg);
-  for (let i = 0; i < 600; i++) {
+  for (let i = 0; i < 1400; i++) {
     s1.stepFixed({
-      throttle: 1,
-      brake: i > 450 ? 0.8 : 0,
-      steer: i > 150 && i < 260 ? -0.5 : i > 260 && i < 350 ? 0.5 : 0,
-      handbrake: false,
-      boost: false,
-      jakeBrake: false,
-      shiftUpEdge: false,
-      shiftDownEdge: false,
-      absOn: true,
-      assistMode: 'street',
+      brakeKey: i > 1050 && i % 16 < 11,
+      analogBrake: 0,
+      steer: i > 1100 && i < 1200 ? -0.25 : 0,
       isAnalog: false,
     });
   }
@@ -100,15 +157,12 @@ console.log('\n=== 4. BIT-EXACT DETERMINISM CHECK ===');
   s1.dispose();
 
   const s2 = new JoltSimulation(Jolt, cfg, log);
-  for (let i = 0; i < 600; i++) {
-    s2.stepFixed({
-      throttle: 0, brake: 0, steer: 0, handbrake: false, boost: false, jakeBrake: false,
-      shiftUpEdge: false, shiftDownEdge: false, absOn: true, assistMode: 'street', isAnalog: false,
-    });
+  for (let i = 0; i < 1400; i++) {
+    s2.stepFixed({ brakeKey: false, analogBrake: 0, steer: 0, isAnalog: false });
   }
   const snap2 = s2.snapshot();
   s2.dispose();
   const replaySame = snap1.chassisPos.every((val, i) => Math.abs(val - snap2.chassisPos[i]) < 1e-6);
-  console.log(`input-stream replay: ${replaySame ? 'PASS' : 'FAIL'} (${log.length} delta entries, end z=${snap1.chassisPos[2].toFixed(2)} m)`);
+  console.log(`input-stream replay: ${replaySame ? 'PASS' : 'FAIL'} (${log.length} delta entries, end x=${snap1.chassisPos[0].toFixed(2)} m)`);
   if (!replaySame) process.exit(1);
 }

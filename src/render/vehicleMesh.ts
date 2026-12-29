@@ -1,527 +1,454 @@
-// Class-A Sculpted Multi-Part PBR Vehicle Builder:
-// - MeshPhysicalMaterial clearcoat automotive paint + metallic flake micro-normals
-// - Tinted reflective cabin glass, LED DRLs, glowing brake light bars, multi-spoke rims
-// - Dynamic glowing brake rotors (shift dark -> cherry -> glowing orange at 400-1000°C!)
-// - Active rear Airbrake wing (tilts 48° under braking), Jet Afterburner flame, Drogue Chute
-// - Real-time procedural vertex crumple deformation + flying detached crash panels!
+// Real High-Poly 3D GLB Vehicle Loader, Auto-Normalizer & Dynamic Braking Rig:
+// - Loads real automotive .glb assets (Draco & raw glTF 2.0) from jsDelivr CDN with an instant memory cache
+// - Auto-normalizes every model's world Box3 (fixing 0.05m FBX cm exports & 34.5m oversized exports)
+//   to match exact real-world spec.length (metres), centered on X/Z with tires planted flush on y=0 asphalt
+// - Ground contact ambient-occlusion shadow decal underneath chassis
+// - Dynamic nose-dive braking pitch (snap.pitchDeg) & lateral roll
+// - HDR crimson rear brake-light emitters, 4 glowing thermal brake rotor discs (400-1000°C),
+//   active aero airbrake wing, high-speed drogue parachute, and heavy-haul tandem cargo trailer!
 
 import * as THREE from 'three';
-import type { EffectiveVehicleSpec } from '../sim/vehicles.ts';
-import type { DetachedPartState, ImpactEvent, TelemetrySnapshot } from '../sim/joltSim.ts';
-import { getCarFlakeNormalMap } from './textures.ts';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
+import { VEHICLES, type EffectiveVehicleSpec, type VehicleSpec } from '../sim/vehicles.ts';
+import type { TelemetrySnapshot } from '../sim/joltSim.ts';
 import { clamp } from '../sim/math.ts';
 
 export interface VehicleVisual {
   root: THREE.Group;
-  debrisGroup: THREE.Group;
-  wheels: THREE.Object3D[];
-  wheelPivots: THREE.Object3D[];
-  wheelBase: THREE.Vector3[];
-  rotorMeshes: THREE.Mesh[];
-  brakeLightMats: THREE.MeshStandardMaterial[];
-  airBrakeWing: THREE.Object3D | null;
-  afterburnerFlame: THREE.Mesh | null;
-  chuteGroup: THREE.Group | null;
-  strobeBlue: THREE.MeshStandardMaterial | null;
-  strobeRed: THREE.MeshStandardMaterial | null;
-  crumpleMeshes: THREE.Mesh[];
-  detachedMeshes: Map<'hood' | 'bumper' | 'wing', THREE.Mesh>;
-  applyCrumple: (impact: ImpactEvent) => void;
+  bodyTiltGroup: THREE.Group;
   update: (snap: TelemetrySnapshot, timeS: number) => void;
+  setShowroomPose: (x: number, z: number, timeS: number, previewBrake?: boolean) => void;
+  dispose: () => void;
 }
 
-function makePaintMat(color: number, isMatte = false): THREE.MeshPhysicalMaterial {
-  return new THREE.MeshPhysicalMaterial({
-    color,
-    metalness: isMatte ? 0.18 : 0.62,
-    roughness: isMatte ? 0.58 : 0.24,
-    clearcoat: isMatte ? 0.1 : 1.0,
-    clearcoatRoughness: 0.04,
-    normalMap: isMatte ? null : getCarFlakeNormalMap(),
-    normalScale: new THREE.Vector2(0.06, 0.06),
-    envMapIntensity: 1.55,
+// Singleton Draco + GLTF Loader & Master Normalized Template Cache
+let gltfLoader: GLTFLoader | null = null;
+const templateCache = new Map<string, Promise<THREE.Group>>();
+
+function getGltfLoader(): GLTFLoader {
+  if (!gltfLoader) {
+    const draco = new DRACOLoader();
+    draco.setDecoderPath('https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/libs/draco/gltf/');
+    draco.preload();
+    gltfLoader = new GLTFLoader();
+    gltfLoader.setDRACOLoader(draco);
+  }
+  return gltfLoader;
+}
+
+let cachedAoShadowTex: THREE.CanvasTexture | null = null;
+function getContactShadowTexture(): THREE.CanvasTexture {
+  if (cachedAoShadowTex) return cachedAoShadowTex;
+  const c = document.createElement('canvas');
+  c.width = 256;
+  c.height = 128;
+  const g = c.getContext('2d')!;
+  const grad = g.createRadialGradient(128, 64, 12, 128, 64, 120);
+  grad.addColorStop(0, 'rgba(0, 0, 0, 0.88)');
+  grad.addColorStop(0.58, 'rgba(0, 0, 0, 0.62)');
+  grad.addColorStop(0.84, 'rgba(0, 0, 0, 0.22)');
+  grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+  g.fillStyle = grad;
+  g.fillRect(0, 0, 256, 128);
+  const tex = new THREE.CanvasTexture(c);
+  cachedAoShadowTex = tex;
+  return tex;
+}
+
+function loadNormalizedTemplate(spec: VehicleSpec): Promise<THREE.Group> {
+  const existing = templateCache.get(spec.id);
+  if (existing) return existing;
+
+  const targetLength = spec.addTrailer ? 5.15 : spec.length;
+
+  const p = new Promise<THREE.Group>((resolve, reject) => {
+    getGltfLoader().load(
+      spec.glbUrl,
+      (gltf) => {
+        const master = new THREE.Group();
+        const rawScene = gltf.scene;
+
+        const orient = new THREE.Group();
+        orient.rotation.y = spec.glbYawRad;
+        orient.add(rawScene);
+        orient.updateMatrixWorld(true);
+
+        // Measure raw oriented bounding box (catches 0.05m cm-scale & 34.5m oversized exports!)
+        const box = new THREE.Box3().setFromObject(orient);
+        const rawSize = box.getSize(new THREE.Vector3());
+        const scale = targetLength / Math.max(0.0005, rawSize.x);
+        orient.scale.setScalar(scale);
+        orient.updateMatrixWorld(true);
+
+        // Recompute normalized bounding box and center X/Z, plant bottom tires at y = 0!
+        const normBox = new THREE.Box3().setFromObject(orient);
+        const center = normBox.getCenter(new THREE.Vector3());
+        const xOffset = spec.addTrailer ? spec.length / 2 - targetLength / 2 : 0;
+        orient.position.set(-center.x + xOffset, -normBox.min.y, -center.z);
+        orient.updateMatrixWorld(true);
+
+        // Upgrade materials for AgX + PMREM highway reflections & shadows
+        orient.traverse((obj) => {
+          const mesh = obj as THREE.Mesh;
+          if (!mesh.isMesh) return;
+          mesh.castShadow = true;
+          mesh.receiveShadow = true;
+          const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+          for (const mat of mats) {
+            const std = mat as THREE.MeshStandardMaterial;
+            if (std && 'envMapIntensity' in std) {
+              std.envMapIntensity = 1.05;
+              if (std.transparent && std.opacity < 0.85) {
+                std.envMapIntensity = 1.45;
+              }
+            }
+          }
+        });
+
+        master.add(orient);
+        resolve(master);
+      },
+      undefined,
+      (err) => reject(err),
+    );
   });
+
+  templateCache.set(spec.id, p);
+  return p;
 }
 
-function makeGlassMat(): THREE.MeshPhysicalMaterial {
-  return new THREE.MeshPhysicalMaterial({
-    color: 0x0b1622,
-    metalness: 0.1,
-    roughness: 0.04,
-    clearcoat: 1.0,
-    clearcoatRoughness: 0.02,
-    transparent: true,
-    opacity: 0.86,
-    envMapIntensity: 2.0,
+// Background prefetch of remaining fleet vehicles so showroom carousel switching is 0ms instant
+let fleetPrefetchStarted = false;
+export function prefetchFleetModels(priorityId?: string) {
+  if (fleetPrefetchStarted) return;
+  fleetPrefetchStarted = true;
+  const queue = VEHICLES.filter((v) => v.id !== priorityId);
+  let idx = 0;
+  const next = () => {
+    if (idx >= queue.length) return;
+    const v = queue[idx++];
+    loadNormalizedTemplate(v)
+      .catch(() => {})
+      .finally(() => setTimeout(next, 180));
+  };
+  setTimeout(next, 900);
+}
+
+function cloneTemplateWithUniqueMaterials(template: THREE.Group, spec: VehicleSpec): {
+  model: THREE.Group;
+  clonedMats: THREE.Material[];
+} {
+  const model = template.clone(true);
+  const clonedMats: THREE.Material[] = [];
+  const paintRegex = spec.paintableMatPattern ? new RegExp(spec.paintableMatPattern, 'i') : null;
+
+  model.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (!mesh.isMesh || !mesh.material) return;
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    const cloneOne = (m: THREE.Material) => {
+      const c = m.clone();
+      const std = c as THREE.MeshPhysicalMaterial;
+      if (paintRegex && paintRegex.test(c.name || '') && std.color && !std.map) {
+        std.color.setHex(spec.color);
+        if ('metalness' in std) std.metalness = Math.max(std.metalness ?? 0.4, 0.55);
+        if ('roughness' in std) std.roughness = Math.min(std.roughness ?? 0.3, 0.24);
+      }
+      clonedMats.push(c);
+      return c;
+    };
+    mesh.material = Array.isArray(mesh.material) ? mesh.material.map(cloneOne) : cloneOne(mesh.material);
   });
+
+  return { model, clonedMats };
 }
 
-function makeTrimMat(color = 0x16191f, rough = 0.45): THREE.MeshStandardMaterial {
-  return new THREE.MeshStandardMaterial({ color, metalness: 0.45, roughness: rough, envMapIntensity: 1.1 });
-}
-
-function makeChromeMat(): THREE.MeshStandardMaterial {
-  return new THREE.MeshStandardMaterial({ color: 0xe2e8f0, metalness: 0.95, roughness: 0.08, envMapIntensity: 1.8 });
-}
-
-// Create subdivided box geometry so real-time vertex crumple deformation creases cleanly!
-function subdivBox(w: number, h: number, d: number, sx = 8, sy = 4, sz = 6): THREE.BoxGeometry {
-  return new THREE.BoxGeometry(w, h, d, sx, sy, sz);
-}
-
-export function buildVehicleVisual(spec: EffectiveVehicleSpec): VehicleVisual {
+export function buildVehicleVisual(spec: EffectiveVehicleSpec, onLoaded?: () => void): VehicleVisual {
   const root = new THREE.Group();
-  const debrisGroup = new THREE.Group();
   const { length: L, width: W, height: H } = spec;
+  const disposableGeos: THREE.BufferGeometry[] = [];
+  const disposableMats: THREE.Material[] = [];
 
-  const paintMat = makePaintMat(spec.color, spec.style === 'resurfacer');
-  const accentMat = makePaintMat(spec.accentColor, true);
-  const glassMat = makeGlassMat();
-  const trimMat = makeTrimMat(0x14171d, 0.48);
-  const chromeMat = makeChromeMat();
-  const headMat = new THREE.MeshStandardMaterial({
-    color: 0xf8fbff,
-    emissive: 0xe6f2ff,
-    emissiveIntensity: 3.2,
-    roughness: 0.1,
-  });
-  const brakeMat = new THREE.MeshStandardMaterial({
-    color: 0x550808,
-    emissive: 0xff1a1a,
-    emissiveIntensity: 0.8,
-    roughness: 0.2,
-  });
-  const brakeLightMats = [brakeMat];
-  const crumpleMeshes: THREE.Mesh[] = [];
-  let airBrakeWing: THREE.Object3D | null = null;
-  let afterburnerFlame: THREE.Mesh | null = null;
-  let chuteGroup: THREE.Group | null = null;
-  let strobeBlue: THREE.MeshStandardMaterial | null = null;
-  let strobeRed: THREE.MeshStandardMaterial | null = null;
-
-  const addBody = (geo: THREE.BufferGeometry, mat: THREE.Material, x: number, y: number, z: number, crumple = false, rotZ = 0) => {
-    const m = new THREE.Mesh(geo, mat);
-    m.position.set(x, y, z);
-    if (rotZ) m.rotation.z = rotZ;
-    m.castShadow = true;
-    m.receiveShadow = true;
-    root.add(m);
-    if (crumple) crumpleMeshes.push(m);
+  const trackGeo = <T extends THREE.BufferGeometry>(g: T): T => {
+    disposableGeos.push(g);
+    return g;
+  };
+  const trackMat = <T extends THREE.Material>(m: T): T => {
+    disposableMats.push(m);
     return m;
   };
 
-  if (spec.style === 'semi') {
-    // Long-nose Canadian Class 8 Tractor + Chrome Stacks + Lumber/Box Trailer
-    addBody(subdivBox(2.8, H * 0.48, W * 0.96, 8, 4, 6), paintMat, L / 2 - 1.45, -H * 0.08, 0, true);
-    addBody(subdivBox(1.85, H * 0.78, W * 0.94, 6, 4, 6), paintMat, L / 2 - 2.65, H * 0.1, 0, true);
-    addBody(new THREE.BoxGeometry(0.12, 0.82, W * 0.82), glassMat, L / 2 - 1.72, H * 0.28, 0);
-    // Chrome grille + bullbar + twin exhaust stacks
-    addBody(new THREE.BoxGeometry(0.16, H * 0.42, W * 0.66), chromeMat, L / 2 - 0.02, -H * 0.06, 0);
-    addBody(new THREE.BoxGeometry(0.28, 0.42, W * 1.02), chromeMat, L / 2 + 0.08, -H * 0.32, 0);
+  // 1. Ground Contact Ambient-Occlusion Shadow Plane (sits flush at y = 0.015)
+  const aoPlane = new THREE.Mesh(
+    trackGeo(new THREE.PlaneGeometry(L * 1.16, W * 1.24)),
+    trackMat(
+      new THREE.MeshBasicMaterial({
+        map: getContactShadowTexture(),
+        transparent: true,
+        opacity: 0.88,
+        depthWrite: false,
+      }),
+    ),
+  );
+  aoPlane.rotation.x = -Math.PI / 2;
+  aoPlane.position.y = 0.016;
+  root.add(aoPlane);
+
+  // 2. Suspension Pitch & Roll Pivot Group (pivots around wheel axle height!)
+  const pivotY = spec.wheelRadius;
+  const bodyTiltGroup = new THREE.Group();
+  bodyTiltGroup.position.y = pivotY;
+  root.add(bodyTiltGroup);
+
+  // Offset container inside bodyTiltGroup so y = 0 here corresponds to tire bottom on asphalt
+  const groundAnchor = new THREE.Group();
+  groundAnchor.position.y = -pivotY;
+  bodyTiltGroup.add(groundAnchor);
+
+  // 3. Sleek Translucent Wireframe Stream-Hull (only shown for <0.6s while .glb downloads)
+  const holoMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: spec.color,
+      emissive: spec.color,
+      emissiveIntensity: 0.55,
+      wireframe: true,
+      transparent: true,
+      opacity: 0.35,
+    }),
+  );
+  const holoMesh = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(L * 0.94, H * 0.68, W * 0.9, 6, 3, 4)), holoMat);
+  holoMesh.position.y = H * 0.42;
+  groundAnchor.add(holoMesh);
+
+  // 4. Load & Attach Real High-Poly 3D GLB Model
+  let disposed = false;
+  loadNormalizedTemplate(spec)
+    .then((template) => {
+      if (disposed) return;
+      const { model, clonedMats } = cloneTemplateWithUniqueMaterials(template, spec);
+      disposableMats.push(...clonedMats);
+      holoMesh.visible = false;
+      groundAnchor.add(model);
+      onLoaded?.();
+      prefetchFleetModels(spec.id);
+    })
+    .catch(() => {
+      // Keep sculpted fallback visible if offline
+      holoMat.wireframe = false;
+      holoMat.opacity = 0.95;
+    });
+
+  // 5. Heavy Commercial Tandem Cargo Trailer (for Class-8 Heavy Haul Rig 18.5t-36.3t!)
+  if (spec.addTrailer) {
+    const trailerGroup = new THREE.Group();
+    const trLen = 6.1;
+    const trX = -L / 2 + trLen / 2 + 0.15;
+    const boxMat = trackMat(
+      new THREE.MeshPhysicalMaterial({
+        color: 0xdbe2ea,
+        metalness: 0.65,
+        roughness: 0.28,
+        clearcoat: 0.6,
+        envMapIntensity: 1.5,
+      }),
+    );
+    const frameMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x181c24, metalness: 0.6, roughness: 0.45 }));
+    const stripeMat = trackMat(
+      new THREE.MeshStandardMaterial({ color: 0xef4444, emissive: 0xb91c1c, emissiveIntensity: 0.8, roughness: 0.3 }),
+    );
+
+    const cargoBox = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(trLen, 2.32, W * 0.96)), boxMat);
+    cargoBox.position.set(trX, 1.02 + 1.16, 0);
+    cargoBox.castShadow = true;
+    cargoBox.receiveShadow = true;
+    trailerGroup.add(cargoBox);
+
+    const chassisBeam = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(trLen + 0.7, 0.28, W * 0.62)), frameMat);
+    chassisBeam.position.set(trX + 0.3, 0.88, 0);
+    trailerGroup.add(chassisBeam);
+
+    // DOT red/white reflective conspicuity tape along trailer sides
     for (const s of [-1, 1]) {
-      addBody(new THREE.CylinderGeometry(0.08, 0.08, H * 0.98, 12), chromeMat, L / 2 - 3.55, H * 0.18, s * (W * 0.48));
+      const tape = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(trLen * 0.94, 0.09, 0.02)), stripeMat);
+      tape.position.set(trX, 1.08, s * (W * 0.485));
+      trailerGroup.add(tape);
     }
-    // Trailer flatbed + strapped Canadian BC lumber stacks!
-    addBody(subdivBox(L - 4.0, 0.34, W * 0.98, 10, 2, 4), trimMat, -1.9, -H * 0.25, 0);
-    const logMat = new THREE.MeshStandardMaterial({ color: 0x7c512c, roughness: 0.85, metalness: 0.05 });
-    for (let row = 0; row < 3; row++) {
-      for (let col = -1; col <= 1; col++) {
-        const log = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.38, L - 4.4, 10), logMat);
-        log.rotation.z = Math.PI / 2;
-        log.position.set(-1.9, -H * 0.02 + row * 0.68, col * 0.76);
-        log.castShadow = true;
-        root.add(log);
+
+    // Dual-tandem rear trailer tires & rims
+    const trWheelGeo = trackGeo(new THREE.CylinderGeometry(spec.wheelRadius, spec.wheelRadius, 0.34, 20));
+    trWheelGeo.rotateX(Math.PI / 2);
+    const trRimGeo = trackGeo(new THREE.CylinderGeometry(spec.wheelRadius * 0.58, spec.wheelRadius * 0.58, 0.36, 16));
+    trRimGeo.rotateX(Math.PI / 2);
+    const tireMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x12151a, roughness: 0.84 }));
+    const rimMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xcbd5e1, metalness: 0.88, roughness: 0.2 }));
+    for (const ax of [-1.35, -3.45]) {
+      for (const s of [-1, 1]) {
+        const w = new THREE.Mesh(trWheelGeo, tireMat);
+        w.position.set(ax, spec.wheelRadius, s * (W * 0.42));
+        w.castShadow = true;
+        const r = new THREE.Mesh(trRimGeo, rimMat);
+        r.position.copy(w.position);
+        trailerGroup.add(w, r);
       }
     }
-  } else if (spec.style === 'snowplow') {
-    // Municipal Tandem Wing Snowplow (Yellow cab + angled steel plow blade + salt hopper + amber beacons!)
-    addBody(subdivBox(3.1, H * 0.66, W * 0.92, 8, 4, 6), paintMat, L / 2 - 1.9, H * 0.02, 0, true);
-    addBody(new THREE.BoxGeometry(0.12, 0.78, W * 0.82), glassMat, L / 2 - 0.85, H * 0.16, 0);
-    addBody(subdivBox(L - 3.8, H * 0.68, W * 0.94, 8, 4, 6), accentMat, -1.65, H * 0.06, 0, true);
-    // Heavy curved steel front plow blade
-    const blade = addBody(new THREE.BoxGeometry(0.28, 1.15, W * 1.38), paintMat, L / 2 + 0.48, -H * 0.26, 0);
-    blade.rotation.y = 0.22;
-    strobeRed = new THREE.MeshStandardMaterial({ color: 0xf59e0b, emissive: 0xf59e0b, emissiveIntensity: 3.5 });
-    strobeBlue = new THREE.MeshStandardMaterial({ color: 0xfef08a, emissive: 0xfbbf24, emissiveIntensity: 3.0 });
-    addBody(new THREE.CylinderGeometry(0.15, 0.18, 0.26, 12), strobeRed, L / 2 - 1.6, H * 0.46, -0.55);
-    addBody(new THREE.CylinderGeometry(0.15, 0.18, 0.26, 12), strobeBlue, L / 2 - 1.6, H * 0.46, 0.55);
-  } else if (spec.style === 'resurfacer') {
-    // Boxy modern Canadian Ice Resurfacer (angular original chassis, distinct from Zamboni curves)
-    addBody(subdivBox(L * 0.92, H * 0.68, W * 0.94, 8, 4, 6), paintMat, 0.1, -H * 0.08, 0, true);
-    addBody(new THREE.BoxGeometry(L * 0.56, H * 0.22, W * 0.96), accentMat, 0.55, H * 0.12, 0);
-    addBody(new THREE.BoxGeometry(1.1, 0.72, 1.0), trimMat, -L * 0.26, H * 0.34, 0);
-    addBody(new THREE.BoxGeometry(0.55, 0.26, W * 1.02), chromeMat, -L * 0.46, -H * 0.36, 0);
-  } else if (spec.style === 'jet_lsr') {
-    // 600+ km/h Northstar Afterburner Land-Speed Streamliner (sleek fuselage + dorsal fin + jet nozzle + chute!)
-    const fuse = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.62, L * 0.86, 18), paintMat);
-    fuse.rotation.z = Math.PI / 2;
-    fuse.position.set(0.15, -0.04, 0);
-    fuse.castShadow = true;
-    root.add(fuse);
-    crumpleMeshes.push(fuse);
-    // Needle nose cone
-    const nose = new THREE.Mesh(new THREE.ConeGeometry(0.46, L * 0.26, 18), accentMat);
-    nose.rotation.z = -Math.PI / 2;
-    nose.position.set(L * 0.52, -0.06, 0);
-    nose.castShadow = true;
-    root.add(nose);
-    // Fighter canopy + dorsal stabilizer fin
-    addBody(new THREE.BoxGeometry(1.65, 0.36, 0.68), glassMat, 0.55, 0.32, 0);
-    addBody(new THREE.BoxGeometry(2.1, 1.05, 0.09), accentMat, -L * 0.34, 0.52, 0);
-    // Wheel pods
+    groundAnchor.add(trailerGroup);
+  }
+
+  // 6. Clean Recessed HDR Crimson Brake-Light Strip & Asphalt Glow (no protruding wheel/bumper geometry!)
+  const brakeLightMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0x550404,
+      emissive: 0xff1212,
+      emissiveIntensity: 0.4,
+      roughness: 0.15,
+    }),
+  );
+  const rearY = clamp(H * 0.46, 0.46, 0.98);
+  for (const s of [-1, 1]) {
+    const tailLamp = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.02, 0.04, W * 0.13)), brakeLightMat);
+    tailLamp.position.set(-L * 0.478, rearY, s * (W * 0.22));
+    groundAnchor.add(tailLamp);
+  }
+
+  // Rear red point light casting real crimson brake glow onto asphalt behind the car!
+  const brakeRoadLight = new THREE.PointLight(0xff1414, 0.3, 8.5);
+  brakeRoadLight.position.set(-L * 0.52, 0.52, 0);
+  groundAnchor.add(brakeRoadLight);
+
+  // 7. Recessed Thermal Rotor Point-Light Glow inside front wheel wells (zero protruding disc geometry!)
+  const rotorLightL = new THREE.PointLight(0xff3b00, 0, 2.2);
+  const rotorLightR = new THREE.PointLight(0xff3b00, 0, 2.2);
+  const frontAx = spec.axles[0] ?? L * 0.3;
+  rotorLightL.position.set(frontAx, spec.wheelRadius, -W * 0.36);
+  rotorLightR.position.set(frontAx, spec.wheelRadius, W * 0.36);
+  groundAnchor.add(rotorLightL, rotorLightR);
+
+  // 8. Active Carbon Aero Airbrake Decklid Wing (tucked cleanly on rear deck!)
+  let airBrakeWing: THREE.Group | null = null;
+  if (spec.activeAirBrake) {
+    airBrakeWing = new THREE.Group();
+    airBrakeWing.position.set(-L * 0.43, H * 0.63, 0);
+    const wingMat = trackMat(new THREE.MeshStandardMaterial({ color: 0x11151c, metalness: 0.55, roughness: 0.25 }));
+    const accentMat = trackMat(new THREE.MeshStandardMaterial({ color: spec.color, metalness: 0.6, roughness: 0.2 }));
+    const blade = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.28, 0.032, W * 0.68)), wingMat);
+    blade.position.set(-0.04, 0.08, 0);
+    blade.castShadow = true;
+    airBrakeWing.add(blade);
     for (const s of [-1, 1]) {
-      addBody(new THREE.BoxGeometry(L * 0.68, 0.32, 0.36), trimMat, -0.2, -0.16, s * (W * 0.42));
+      const pylon = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.1, 0.1, 0.025)), wingMat);
+      pylon.position.set(0, 0.04, s * (W * 0.2));
+      const plate = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.32, 0.11, 0.02)), accentMat);
+      plate.position.set(-0.04, 0.08, s * (W * 0.34));
+      airBrakeWing.add(pylon, plate);
     }
-    // Afterburner nozzle & glowing plasma flame cone
-    const noz = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.42, 0.65, 16), chromeMat);
-    noz.rotation.z = Math.PI / 2;
-    noz.position.set(-L * 0.48, 0.0, 0);
-    root.add(noz);
+    groundAnchor.add(airBrakeWing);
+  }
 
-    const flameMat = new THREE.MeshBasicMaterial({
-      color: 0x38bdf8,
-      transparent: true,
-      opacity: 0.0,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-    });
-    afterburnerFlame = new THREE.Mesh(new THREE.ConeGeometry(0.34, 3.6, 16), flameMat);
-    afterburnerFlame.rotation.z = Math.PI / 2;
-    afterburnerFlame.position.set(-L * 0.48 - 1.9, 0.0, 0);
-    root.add(afterburnerFlame);
-
-    // Drogue Parachute canopy
+  // 9. High-Speed Drogue Parachute (Northstar X-600 at 310+ km/h!)
+  let chuteGroup: THREE.Group | null = null;
+  if (spec.hasChute) {
     chuteGroup = new THREE.Group();
-    const chuteMat = new THREE.MeshStandardMaterial({ color: 0xf97316, side: THREE.DoubleSide, roughness: 0.7 });
-    const canopy = new THREE.Mesh(new THREE.SphereGeometry(1.45, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.55), chuteMat);
+    const chuteMat = trackMat(new THREE.MeshStandardMaterial({ color: 0xf97316, side: THREE.DoubleSide, roughness: 0.65 }));
+    const canopy = new THREE.Mesh(
+      trackGeo(new THREE.SphereGeometry(1.35, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.56)),
+      chuteMat,
+    );
     canopy.rotation.z = -Math.PI / 2;
-    canopy.position.set(-L * 0.5 - 4.2, 0.45, 0);
-    const cordMat = new THREE.LineBasicMaterial({ color: 0xe2e8f0 });
-    for (const [oy, oz] of [[0.9, 0.9], [0.9, -0.9], [-0.4, 0.9], [-0.4, -0.9]]) {
-      const geo = new THREE.BufferGeometry().setFromPoints([
-        new THREE.Vector3(-L * 0.48, 0.05, 0),
-        new THREE.Vector3(-L * 0.5 - 3.6, 0.45 + oy, oz),
-      ]);
-      chuteGroup.add(new THREE.Line(geo, cordMat));
+    canopy.position.set(-L * 0.5 - 4.4, 0.95, 0);
+    const cordMat = trackMat(new THREE.LineBasicMaterial({ color: 0xe2e8f0 }));
+    for (const [oy, oz] of [[0.85, 0.85], [0.85, -0.85], [-0.55, 0.85], [-0.55, -0.85]]) {
+      const cGeo = trackGeo(
+        new THREE.BufferGeometry().setFromPoints([
+          new THREE.Vector3(-L * 0.49, 0.65, 0),
+          new THREE.Vector3(-L * 0.5 - 3.7, 0.95 + oy, oz),
+        ]),
+      );
+      chuteGroup.add(new THREE.Line(cGeo, cordMat));
     }
     chuteGroup.add(canopy);
     chuteGroup.visible = false;
-    root.add(chuteGroup);
-  } else if (spec.style === 'pickup') {
-    // Sculpted Half-Ton Canadian Crew Cab Pickup
-    addBody(subdivBox(L * 0.98, H * 0.46, W * 0.96, 10, 4, 6), paintMat, 0, -H * 0.14, 0, true);
-    addBody(subdivBox(L * 0.42, H * 0.44, W * 0.88, 6, 3, 5), paintMat, 0.25, H * 0.28, 0, true);
-    addBody(new THREE.BoxGeometry(L * 0.39, H * 0.34, W * 0.89), glassMat, 0.26, H * 0.28, 0);
-    // Open truck bed liner + chrome front grille + tow hooks
-    addBody(new THREE.BoxGeometry(L * 0.38, 0.14, W * 0.84), trimMat, -L * 0.28, H * 0.06, 0);
-    addBody(new THREE.BoxGeometry(0.14, H * 0.28, W * 0.72), trimMat, L / 2 - 0.02, -H * 0.06, 0);
-    addBody(new THREE.BoxGeometry(0.18, 0.16, W * 0.98), chromeMat, L / 2 + 0.03, -H * 0.3, 0);
-  } else if (spec.style === 'police') {
-    // Northland Highway Patrol Utility SUV (Black/White Pursuit + Red/Blue LED Lightbar + Push Bumper!)
-    addBody(subdivBox(L * 0.98, H * 0.46, W * 0.96, 10, 4, 6), paintMat, 0, -H * 0.14, 0, true);
-    addBody(subdivBox(L * 0.58, H * 0.44, W * 0.88, 6, 3, 5), accentMat, -0.25, H * 0.26, 0, true);
-    addBody(new THREE.BoxGeometry(L * 0.54, H * 0.34, W * 0.895), glassMat, -0.25, H * 0.26, 0);
-    // Heavy-duty steel push bumper
-    addBody(new THREE.BoxGeometry(0.24, 0.58, W * 0.52), trimMat, L / 2 + 0.09, -H * 0.1, 0);
-    // Roof NHP LED Lightbar (flashes red/blue!)
-    addBody(new THREE.BoxGeometry(0.32, 0.1, W * 0.68), trimMat, -0.05, H * 0.52, 0);
-    strobeRed = new THREE.MeshStandardMaterial({ color: 0xff2020, emissive: 0xff1111, emissiveIntensity: 4.5 });
-    strobeBlue = new THREE.MeshStandardMaterial({ color: 0x2563eb, emissive: 0x3b82f6, emissiveIntensity: 4.5 });
-    addBody(new THREE.BoxGeometry(0.3, 0.11, W * 0.28), strobeRed, -0.05, H * 0.56, -W * 0.18);
-    addBody(new THREE.BoxGeometry(0.3, 0.11, W * 0.28), strobeBlue, -0.05, H * 0.56, W * 0.18);
-  } else {
-    // Sleek sculpted passenger / rally / muscle / EV / supercar / hypercar!
-    const isLow = spec.style === 'hypercar' || spec.style === 'supercar';
-    // Lower sculpted fuselage + front carbon splitter + rear diffuser
-    addBody(subdivBox(L * 0.98, H * 0.48, W * 0.96, 10, 4, 6), paintMat, 0, -H * 0.14, 0, true);
-    // Sloped hood wedge
-    addBody(subdivBox(L * 0.34, H * 0.16, W * 0.86, 5, 2, 5), paintMat, L * 0.28, H * 0.06, 0, true, -0.14);
-    // Streamlined cabin greenhouse
-    const cabLen = isLow ? L * 0.42 : L * 0.5;
-    addBody(subdivBox(cabLen, H * 0.44, W * (isLow ? 0.74 : 0.84), 6, 3, 5), glassMat, -L * 0.06, H * 0.26, 0);
-    addBody(new THREE.BoxGeometry(cabLen * 0.72, H * 0.08, W * (isLow ? 0.72 : 0.82)), paintMat, -L * 0.09, H * 0.48, 0);
-    // Carbon front splitter & rear diffuser
-    addBody(new THREE.BoxGeometry(0.45, 0.07, W * 0.98), trimMat, L * 0.46, -H * 0.36, 0);
-    addBody(new THREE.BoxGeometry(0.48, 0.18, W * 0.94), trimMat, -L * 0.44, -H * 0.3, 0);
-    // Side intake blades & quad exhausts
-    for (const s of [-1, 1]) {
-      addBody(new THREE.BoxGeometry(L * 0.54, H * 0.12, 0.08), trimMat, 0, -H * 0.32, s * (W * 0.49));
-      if (spec.powertrain !== 'ev') {
-        const exh = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.25, 10), chromeMat);
-        exh.rotation.z = Math.PI / 2;
-        exh.position.set(-L * 0.49, -H * 0.3, s * (W * 0.24));
-        root.add(exh);
-      }
-    }
-    // JATO rocket booster pods if fitted!
-    if (spec.effectiveJetThrustN > 0) {
-      for (const s of [-1, 1]) {
-        const pod = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.16, 1.25, 12), chromeMat);
-        pod.rotation.z = Math.PI / 2;
-        pod.position.set(-L * 0.35, H * 0.25, s * (W * 0.38));
-        root.add(pod);
-      }
-      const flameMat = new THREE.MeshBasicMaterial({
-        color: 0xf97316,
-        transparent: true,
-        opacity: 0,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-      });
-      afterburnerFlame = new THREE.Mesh(new THREE.ConeGeometry(0.28, 2.8, 12), flameMat);
-      afterburnerFlame.rotation.z = Math.PI / 2;
-      afterburnerFlame.position.set(-L * 0.55 - 1.3, H * 0.22, 0);
-      root.add(afterburnerFlame);
-    }
+    groundAnchor.add(chuteGroup);
   }
 
-  // Active Rear Airbrake / Wing on hypercars, supercars, rally, or downforce/airbrake tuned cars!
-  if (spec.activeAirBrake || spec.style === 'rally' || spec.effectiveLiftCoeff < -0.3) {
-    const wingPivot = new THREE.Group();
-    wingPivot.position.set(-L / 2 + 0.24, H * 0.36, 0);
-    const blade = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.055, W * 0.94), trimMat);
-    blade.position.set(-0.08, 0.2, 0);
-    blade.castShadow = true;
-    wingPivot.add(blade);
-    for (const s of [-1, 1]) {
-      const strut = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.24, 0.04), trimMat);
-      strut.position.set(0, 0.08, s * (W * 0.32));
-      wingPivot.add(strut);
-      const endplate = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.2, 0.03), accentMat);
-      endplate.position.set(-0.08, 0.18, s * (W * 0.47));
-      wingPivot.add(endplate);
-    }
-    root.add(wingPivot);
-    airBrakeWing = wingPivot;
-  }
-
-  // LED Headlight Bar & Tail/Brake Light Bar (glow with HDR UnrealBloomPass!)
-  const hlY = spec.style === 'semi' || spec.style === 'snowplow' ? -H * 0.24 : -H * 0.06;
-  for (const s of [-1, 1]) {
-    addBody(new THREE.BoxGeometry(0.06, 0.11, W * 0.24), headMat, L / 2 - 0.01, hlY, s * (W * 0.31));
-  }
-  addBody(new THREE.BoxGeometry(0.06, 0.11, W * 0.86), brakeMat, -L / 2 + 0.01, hlY + 0.06, 0);
-
-  // --- Detailed Multi-Spoke Wheels + Glowing Brake Rotors + Red Calipers ---
-  const wheels: THREE.Object3D[] = [];
-  const wheelPivots: THREE.Object3D[] = [];
-  const wheelBase: THREE.Vector3[] = [];
-  const rotorMeshes: THREE.Mesh[] = [];
-
-  const tyreGeo = new THREE.CylinderGeometry(spec.wheelRadius, spec.wheelRadius, spec.wheelWidth, 24);
-  tyreGeo.rotateX(Math.PI / 2);
-  const tyreMat = new THREE.MeshStandardMaterial({ color: 0x121418, roughness: 0.82, metalness: 0.06 });
-
-  const rimGeo = new THREE.CylinderGeometry(spec.wheelRadius * 0.68, spec.wheelRadius * 0.68, spec.wheelWidth * 0.86, 18);
-  rimGeo.rotateX(Math.PI / 2);
-  const rimMat = new THREE.MeshStandardMaterial({
-    color: spec.tire.id === 'lsr_solid' ? 0xdbeafe : 0xb4bec8,
-    metalness: 0.92,
-    roughness: 0.18,
-    envMapIntensity: 1.7,
-  });
-
-  const spokeGeo = new THREE.BoxGeometry(spec.wheelRadius * 1.24, spec.wheelRadius * 0.12, spec.wheelWidth * 0.94);
-  const rotorGeo = new THREE.CylinderGeometry(spec.wheelRadius * 0.56, spec.wheelRadius * 0.56, 0.045, 18);
-  rotorGeo.rotateX(Math.PI / 2);
-  const caliperGeo = new THREE.BoxGeometry(spec.wheelRadius * 0.26, spec.wheelRadius * 0.34, 0.09);
-  const caliperMat = new THREE.MeshStandardMaterial({ color: 0xdc2626, metalness: 0.5, roughness: 0.25 });
-
-  const wheelMountY = -H / 2 + spec.wheelRadius * 0.45;
-  const halfTrack = W / 2 - spec.wheelWidth * 0.45;
-
-  for (const ax of spec.axles) {
-    for (const side of [-1, 1]) {
-      const pivot = new THREE.Group();
-      const base = new THREE.Vector3(ax, wheelMountY, side * halfTrack);
-      pivot.position.copy(base);
-
-      // Non-spinning brake rotor & caliper attached to steering knuckle
-      const rotorMat = new THREE.MeshStandardMaterial({
-        color: 0x525860,
-        metalness: 0.82,
-        roughness: 0.32,
-        emissive: 0xff4500,
-        emissiveIntensity: 0,
-      });
-      const rotor = new THREE.Mesh(rotorGeo, rotorMat);
-      rotor.position.z = -side * (spec.wheelWidth * 0.14);
-      pivot.add(rotor);
-      rotorMeshes.push(rotor);
-
-      const cal = new THREE.Mesh(caliperGeo, caliperMat);
-      cal.position.set(-spec.wheelRadius * 0.34, spec.wheelRadius * 0.08, -side * (spec.wheelWidth * 0.14));
-      pivot.add(cal);
-
-      // Spinning wheel assembly
-      const spinGroup = new THREE.Group();
-      const tyre = new THREE.Mesh(tyreGeo, tyreMat);
-      tyre.castShadow = true;
-      const rim = new THREE.Mesh(rimGeo, rimMat);
-      spinGroup.add(tyre, rim);
-      for (let sp = 0; sp < 3; sp++) {
-        const spoke = new THREE.Mesh(spokeGeo, rimMat);
-        spoke.rotation.z = (sp * Math.PI) / 3;
-        spinGroup.add(spoke);
-      }
-
-      pivot.add(spinGroup);
-      root.add(pivot);
-      wheelPivots.push(pivot);
-      wheels.push(spinGroup);
-      wheelBase.push(base);
-    }
-  }
-
-  // Detached crash parts (rendered in world coordinates once impact rips them off!)
-  const detachedMeshes = new Map<'hood' | 'bumper' | 'wing', THREE.Mesh>();
-  for (const kind of ['hood', 'bumper', 'wing'] as const) {
-    const geo = new THREE.BoxGeometry(
-      kind === 'hood' ? 1.3 : 0.42,
-      kind === 'bumper' ? 0.36 : 0.1,
-      W * 0.88,
-    );
-    const mesh = new THREE.Mesh(geo, kind === 'hood' ? paintMat : trimMat);
-    mesh.castShadow = true;
-    mesh.visible = false;
-    debrisGroup.add(mesh);
-    detachedMeshes.set(kind, mesh);
-  }
-
-  // Real-time procedural vertex crumple deformation!
-  const applyCrumple = (impact: ImpactEvent) => {
-    const strength = clamp(impact.impulse * 0.0022, 0.14, 0.85);
-    const radius = clamp(1.1 + strength * 1.4, 1.1, 2.8);
-    const [ix, iy, iz] = impact.localPoint;
-    const [nx, ny, nz] = impact.localNormal;
-
-    for (const mesh of crumpleMeshes) {
-      const posAttr = mesh.geometry.getAttribute('position') as THREE.BufferAttribute | undefined;
-      if (!posAttr) continue;
-      let changed = false;
-      for (let i = 0; i < posAttr.count; i++) {
-        const vx = posAttr.getX(i) + mesh.position.x;
-        const vy = posAttr.getY(i) + mesh.position.y;
-        const vz = posAttr.getZ(i) + mesh.position.z;
-        const dist = Math.hypot(vx - ix, vy - iy, vz - iz);
-        if (dist < radius) {
-          const falloff = (1 - dist / radius) ** 1.6;
-          // Deterministic sheet-metal wrinkle ripple
-          const wrinkle = Math.sin(vx * 11 + vz * 13) * 0.08 * falloff;
-          // Keep inner cabin safety cell intact (don't collapse past -0.35..0.35 of L)
-          const dx = nx * strength * falloff * 0.85 + wrinkle;
-          const dy = (ny * strength * 0.45 + Math.abs(wrinkle) * 1.4) * falloff;
-          const dz = nz * strength * falloff * 0.5 + wrinkle;
-          posAttr.setXYZ(
-            i,
-            clamp(posAttr.getX(i) + dx, -L * 0.52, L * 0.52),
-            clamp(posAttr.getY(i) + dy, -H * 0.55, H * 0.65),
-            clamp(posAttr.getZ(i) + dz, -W * 0.55, W * 0.55),
-          );
-          changed = true;
-        }
-      }
-      if (changed) {
-        posAttr.needsUpdate = true;
-        mesh.geometry.computeVertexNormals();
-      }
-    }
-  };
+  // Baseline rest height of Jolt chassis CoM so we can track vertical crash hops cleanly while keeping tires flush at y=0 on flat asphalt!
+  let restChassisY: number | null = null;
 
   const update = (snap: TelemetrySnapshot, timeS: number) => {
-    root.position.set(snap.chassisPos[0], snap.chassisPos[1], snap.chassisPos[2]);
+    if (restChassisY === null && snap.tick > 2) {
+      restChassisY = snap.chassisPos[1];
+    }
+    const baseH = restChassisY ?? (spec.wheelRadius + spec.suspMax * 0.45 + H / 2);
+    const yDelta = snap.impactTime === null ? 0 : Math.max(0, snap.chassisPos[1] - baseH);
+
+    root.position.set(snap.chassisPos[0], yDelta, snap.chassisPos[2]);
     root.quaternion.set(snap.chassisQuat[0], snap.chassisQuat[1], snap.chassisQuat[2], snap.chassisQuat[3]);
 
-    // Update wheel suspension, steering angle, spin & blown tire visual drop
-    for (let i = 0; i < wheels.length; i++) {
-      const susp = snap.wheelSusp[i] ?? 0.25;
-      const blown = snap.blownWheel === i;
-      wheelPivots[i].position.set(
-        wheelBase[i].x,
-        wheelBase[i].y - susp + (blown ? 0.1 : 0),
-        wheelBase[i].z,
-      );
-      wheelPivots[i].rotation.y = -(snap.wheelSteer[i] ?? 0);
-      wheels[i].rotation.z = -(snap.wheelRot[i] ?? 0);
-      wheels[i].scale.set(1, blown ? 0.78 : 1, 1);
-    }
+    // Dynamic mechanical nose-dive under SPACEBAR braking (-Z rotation pitches +X nose down!) + subtle lateral body roll
+    const pitchRad = -THREE.MathUtils.degToRad(snap.pitchDeg);
+    const rollRad = clamp(snap.latG * 0.045, -0.09, 0.09);
+    // Add crisp ABS / lockup chassis judder when wheels lock!
+    const judder = snap.wheelsLocked[0]
+      ? Math.sin(timeS * 68) * 0.008
+      : snap.absActive
+        ? Math.sin(timeS * 95) * 0.004
+        : 0;
+    bodyTiltGroup.rotation.set(rollRad, 0, pitchRad + judder);
 
-    // Brake light bar HDR glow
-    const brakeGlow = snap.brake > 0.05 || snap.handbrake > 0.5 ? 5.2 : 0.75;
-    for (const m of brakeLightMats) m.emissiveIntensity = brakeGlow;
+    // HDR crimson brake lights + road reflection glow!
+    const braking = snap.brakeDemand > 0.04;
+    brakeLightMat.emissiveIntensity = braking ? (snap.wheelsLocked[0] ? 6.5 : 4.8) : 0.4;
+    brakeRoadLight.intensity = braking ? 4.6 : 0.25;
 
-    // Glowing brake rotors (cherry red @ 420°C -> bright molten orange @ 950°C!)
-    const rotorHeat = clamp((snap.rotorTempC - 320) / 620, 0, 1);
-    for (const r of rotorMeshes) {
-      const mat = r.material as THREE.MeshStandardMaterial;
-      mat.emissiveIntensity = rotorHeat * rotorHeat * 6.5;
-      mat.emissive.setHSL(0.03 + rotorHeat * 0.06, 1.0, 0.5);
-    }
+    // Thermal brake rotor glow inside front wheel wells (420°C -> 950°C!)
+    const rotorHeat = clamp((snap.rotorTempC - 360) / 580, 0, 1);
+    const rGlow = rotorHeat * rotorHeat * 3.8;
+    rotorLightL.intensity = rGlow;
+    rotorLightR.intensity = rGlow;
 
-    // Active Airbrake wing pitch
+    // Active airbrake wing deployment
     if (airBrakeWing) {
-      airBrakeWing.rotation.z = snap.airBrakeDeploy * 0.82;
+      airBrakeWing.position.y = H * 0.63 + snap.airBrakeDeploy * 0.11;
+      airBrakeWing.rotation.z = snap.airBrakeDeploy * 0.52;
     }
 
-    // Jet / JATO afterburner flame
-    if (afterburnerFlame) {
-      const mat = afterburnerFlame.material as THREE.MeshBasicMaterial;
-      const thrusting = snap.throttle > 0.2 && (spec.effectiveJetThrustN > 0) && snap.impactTime === null;
-      const intensity = thrusting ? (snap.boostActive ? 1.0 : 0.65) : 0;
-      mat.opacity = intensity * (0.78 + 0.22 * Math.sin(timeS * 55));
-      const sc = 0.6 + intensity * (0.65 + 0.15 * Math.sin(timeS * 43));
-      afterburnerFlame.scale.set(sc, sc * 1.15, sc);
-    }
-
-    // Drogue chute billowing
+    // Drogue parachute billowing
     if (chuteGroup) {
       chuteGroup.visible = snap.chuteDeployed;
       if (snap.chuteDeployed) {
-        const s = 0.85 + 0.1 * Math.sin(timeS * 16);
+        const s = 0.88 + 0.09 * Math.sin(timeS * 18);
         chuteGroup.scale.set(1, s, s);
       }
     }
 
-    // Flashing NHP lightbar / Snowplow amber beacons
-    if (strobeRed && strobeBlue) {
-      const phase = Math.floor(timeS * 8) % 2;
-      strobeRed.emissiveIntensity = phase === 0 ? 6.5 : 0.4;
-      strobeBlue.emissiveIntensity = phase === 1 ? 6.5 : 0.4;
+    if (holoMesh.visible) {
+      holoMat.emissiveIntensity = 0.45 + 0.3 * Math.sin(timeS * 6);
     }
+  };
 
-    // Detached parts in world space
-    for (const part of snap.detachedParts as DetachedPartState[]) {
-      const mesh = detachedMeshes.get(part.kind);
-      if (!mesh) continue;
-      mesh.visible = part.active;
-      if (part.active) {
-        mesh.position.set(part.p[0], part.p[1], part.p[2]);
-        mesh.quaternion.set(part.q[0], part.q[1], part.q[2], part.q[3]);
-      }
+  const setShowroomPose = (x: number, z: number, timeS: number, previewBrake = false) => {
+    root.position.set(x, 0, z);
+    root.rotation.set(0, 0, 0);
+    bodyTiltGroup.rotation.set(0, 0, previewBrake ? -0.03 : 0);
+    brakeLightMat.emissiveIntensity = previewBrake ? 5.8 : 1.15;
+    brakeRoadLight.intensity = previewBrake ? 4.5 : 0.8;
+    if (holoMesh.visible) {
+      holoMat.emissiveIntensity = 0.45 + 0.3 * Math.sin(timeS * 6);
     }
+  };
 
-    // Process new impact crumple events
-    for (const imp of snap.newImpacts) {
-      applyCrumple(imp);
-    }
+  const dispose = () => {
+    disposed = true;
+    for (const g of disposableGeos) g.dispose();
+    for (const m of disposableMats) m.dispose();
   };
 
   return {
     root,
-    debrisGroup,
-    wheels,
-    wheelPivots,
-    wheelBase,
-    rotorMeshes,
-    brakeLightMats,
-    airBrakeWing,
-    afterburnerFlame,
-    chuteGroup,
-    strobeBlue,
-    strobeRed,
-    crumpleMeshes,
-    detachedMeshes,
-    applyCrumple,
+    bodyTiltGroup,
     update,
+    setShowroomPose,
+    dispose,
   };
 }

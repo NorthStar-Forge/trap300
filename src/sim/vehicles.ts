@@ -1,39 +1,23 @@
-// IP-Safe Canadian Fictional OEM Vehicle Catalog & Garage Build/Tuning Spec.
-// Real-world Canadian physical dynamics (mass, torque curves, gearing, Cd, frontal area,
-// lift/downforce, brake thermal mass, tire speed ratings, ON/QC 105 km/h commercial ECM limiters).
+// Real Vehicles with Authentic Engineering Specs, Real High-Poly 3D GLB Models,
+// Tire Pressure (PSI) Contact-Patch Physics, Brake Rotor Thermal Specs & Stopping Distance Math.
+
+import { BIOMES, G, type BiomeId, type Surface } from './constants.ts';
+import { clamp } from './math.ts';
 
 export type Drive = 'FWD' | 'RWD' | 'AWD';
 export type PowertrainKind = 'ice' | 'diesel' | 'ev' | 'jet';
-export type VehicleCategory = 'everyday' | 'pickup' | 'performance' | 'hyper' | 'commercial' | 'canadian';
-export type BodyStyle =
-  | 'sedan'
-  | 'pickup'
-  | 'rally'
-  | 'police'
-  | 'muscle'
-  | 'ev_sedan'
-  | 'supercar'
-  | 'hypercar'
-  | 'semi'
-  | 'snowplow'
-  | 'resurfacer'
-  | 'jet_lsr';
+export type VehicleCategory = 'all' | 'coupe' | 'ev' | 'suv' | 'supercar' | 'heavy';
 
-export type TireCompoundId = 'allseason' | 'winter' | 'semislick' | 'proto530' | 'lsr_solid';
-export type PowerStageId = 'stock' | 'stage1' | 'twinturbo' | 'hyperbuild' | 'jato';
-export type BrakeKitId = 'steel' | 'carbon' | 'airbrake';
-export type AeroKitId = 'stock' | 'vmax' | 'downforce';
+export type TireCompoundId = 'oem_summer' | 'allweather' | 'studded_winter' | 'r_slick';
+export type BrakeKitId = 'oem_iron' | 'slotted_track' | 'carbon_ceramic';
 
 export interface TuningConfig {
-  powerStage: PowerStageId;
-  ecmDelete: boolean;
+  tirePsi: number; // Real tire inflation pressure (PSI)
   tireCompound: TireCompoundId;
   brakeKit: BrakeKitId;
-  aeroKit: AeroKitId;
-  ballastKg: number; // -200 to +600 (or +27500 B-train for semi)
-  brakeBias: number; // 0.55..0.78 front brake proportion
-  transmission: 'auto' | 'manual';
-  bTrainLoad?: boolean; // Semi only: upgrades 36t rig -> 63.5t Canadian 8-axle B-Train!
+  absOn: boolean; // ABS ON vs RAW PRO (ABS OFF -> manual Spacebar threshold modulation!)
+  ballastKg: number; // Extra cargo / passenger / freight load (kg)
+  brakeBias: number; // 0.54 .. 0.76 front brake balance
 }
 
 export interface TireCompoundSpec {
@@ -43,714 +27,638 @@ export interface TireCompoundSpec {
   wetGrip: number;
   snowGrip: number;
   iceGrip: number;
-  pressureKpa: number; // affects NASA Horne hydroplaning Vp = 6.34 * sqrt(kPa)
   speedRatingKmh: number;
   crr: number;
-  blurb: string;
 }
 
 export const TIRE_COMPOUNDS: Record<TireCompoundId, TireCompoundSpec> = {
-  allseason: {
-    id: 'allseason',
-    name: 'All-Season (H-Rated)',
-    dryGrip: 1.0,
-    wetGrip: 0.78,
-    snowGrip: 0.44,
-    iceGrip: 0.16,
-    pressureKpa: 235,
-    speedRatingKmh: 220,
-    crr: 0.012,
-    blurb: 'Balanced street rubber. Blows out if pushed past 255 km/h.',
-  },
-  winter: {
-    id: 'winter',
-    name: 'Studded Canadian Winter',
-    dryGrip: 0.92,
-    wetGrip: 0.84,
-    snowGrip: 0.78,
-    iceGrip: 0.52,
-    pressureKpa: 245,
-    speedRatingKmh: 210,
-    crr: 0.015,
-    blurb: 'Metal studs bite hard into Coquihalla snow & Arctic black ice.',
-  },
-  semislick: {
-    id: 'semislick',
-    name: 'Track Semi-Slick (Y)',
-    dryGrip: 1.28,
-    wetGrip: 0.64,
-    snowGrip: 0.22,
-    iceGrip: 0.08,
-    pressureKpa: 260,
-    speedRatingKmh: 360,
-    crr: 0.013,
-    blurb: 'Huge dry launch & braking bite; terrible on snow/ice.',
-  },
-  proto530: {
-    id: 'proto530',
-    name: 'Carbon-Belted Vmax (530)',
-    dryGrip: 1.34,
-    wetGrip: 0.68,
+  oem_summer: {
+    id: 'oem_summer',
+    name: 'Michelin Pilot Sport 4S (Summer)',
+    dryGrip: 1.14,
+    wetGrip: 0.86,
     snowGrip: 0.34,
-    iceGrip: 0.24,
-    pressureKpa: 320,
-    speedRatingKmh: 540,
+    iceGrip: 0.18,
+    speedRatingKmh: 340,
     crr: 0.011,
-    blurb: 'Reinforced hypercar casing engineered for 500+ km/h standing waves.',
   },
-  lsr_solid: {
-    id: 'lsr_solid',
-    name: 'Forged Aluminum LSR (650+)',
-    dryGrip: 0.62,
-    wetGrip: 0.42,
-    snowGrip: 0.18,
+  allweather: {
+    id: 'allweather',
+    name: 'Canadian All-Weather Touring',
+    dryGrip: 0.98,
+    wetGrip: 0.88,
+    snowGrip: 0.62,
+    iceGrip: 0.34,
+    speedRatingKmh: 260,
+    crr: 0.012,
+  },
+  studded_winter: {
+    id: 'studded_winter',
+    name: 'Nokian Hakkapeliitta Studded',
+    dryGrip: 0.90,
+    wetGrip: 0.82,
+    snowGrip: 0.88,
+    iceGrip: 0.68,
+    speedRatingKmh: 240,
+    crr: 0.015,
+  },
+  r_slick: {
+    id: 'r_slick',
+    name: 'Pirelli Trofeo RS Track Slick',
+    dryGrip: 1.36,
+    wetGrip: 0.62,
+    snowGrip: 0.20,
     iceGrip: 0.12,
-    pressureKpa: 900,
-    speedRatingKmh: 780,
-    crr: 0.008,
-    blurb: 'Zero blowout risk past 600 km/h, but low cornering & braking grip!',
+    speedRatingKmh: 650,
+    crr: 0.012,
   },
 };
 
 export interface VehicleSpec {
   id: string;
-  brand: string;
+  make: string;
   name: string;
-  category: VehicleCategory;
+  year: number;
+  category: Exclude<VehicleCategory, 'all'>;
+  originNote: string;
   blurb: string;
-  canadianNote: string;
-  style: BodyStyle;
+  // Real 3D High-Poly GLB Asset (verified HTTP 200 on jsDelivr CDN!)
+  glbUrl: string;
+  glbYawRad: number; // Exact yaw rotation so vehicle faces +X down highway
+  useDraco: boolean;
+  paintableMatPattern?: string; // Regex matching body paint materials
+  addTrailer?: boolean; // Heavy truck tandem cargo unit
+  // Real Physical Dimensions & Mass
+  mass: number; // Curb weight (kg)
+  maxBallastKg: number;
+  lengthMm: number;
+  widthMm: number;
+  heightMm: number;
+  wheelbaseMm: number;
+  frontWeightPct: number; // e.g. 42 for mid-engine, 54 for front-engine SUV
+  cgHeightMm: number; // Center of gravity height above ground
+  // Powertrain & Aero
   powertrain: PowertrainKind;
-  freeTier: boolean;
-  mass: number; // kg curb/loaded
   powerKW: number;
+  horsepower: number;
   peakTorqueNm: number;
   idleRpm: number;
   redlineRpm: number;
-  shiftUpRpm: number;
-  shiftDownRpm: number;
   gearRatios: number[];
   finalDrive: number;
-  jetThrustN?: number; // direct axial thrust (N) for Jet LSR
-  hasChute?: boolean; // drogue parachute for 600 km/h stops
-  hasAirBrake?: boolean; // active rear wing airbrake
-  hasJakeBrake?: boolean; // compression-release retarder
-  airBrakeLagS?: number; // pneumatic delay for heavy semis (~0.42s)
-  cd: number;
-  frontalArea: number; // m^2
-  sideArea: number; // m^2 (crosswind sensitivity)
-  liftCoeff: number; // + positive lift (sedans!), - negative downforce (hypercars!)
-  crr: number;
   drive: Drive;
+  cd: number;
+  frontalArea: number;
+  liftCoeff: number; // negative = downforce
+  hasAirBrake?: boolean;
+  hasChute?: boolean;
+  airBrakeLagS?: number; // pneumatic delay on heavy commercial air brakes
+  // Tires & Brakes Engineering Specs
+  tireSizeSpec: string;
+  factoryPsi: number;
+  minPsi: number;
+  maxPsi: number;
   defaultTire: TireCompoundId;
+  rotorSpec: string;
+  caliperSpec: string;
   defaultBrake: BrakeKitId;
-  governorKmh: number;
-  ungovernedCapKmh: number;
-  maxSteerDeg: number;
-  maxBrakeTorqueNm: number; // per wheel baseline
+  maxBrakeTorqueNm: number;
+  // Jolt Geometry Helpers (derived in metres)
   length: number;
   width: number;
   height: number;
   wheelRadius: number;
   wheelWidth: number;
-  axles: number[]; // x offsets from chassis centre (front positive, rear negative)
+  axles: number[];
   steeredAxles: number[];
   drivenAxles: number[];
   suspMin: number;
   suspMax: number;
-  suspFreq: number; // Hz
-  suspDamp: number; // damping ratio 0.3..0.8
-  antiRollStiffness: number; // N/m
-  comDrop: number; // metres below box centre
+  suspFreq: number;
+  suspDamp: number;
+  antiRollStiffness: number;
+  comDrop: number;
   color: number;
-  accentColor: number;
 }
 
 export const VEHICLES: VehicleSpec[] = [
   {
-    id: 'kuroda-pulse',
-    brand: 'Kuroda Auto',
-    name: 'Pulse RS Sedan',
-    category: 'everyday',
-    blurb: 'Canada’s everyday commuter icon. Reliable, sensible, outgunned — unless tuned.',
-    canadianNote: 'Civic / Corolla everyday benchmark · Stock Trap 200',
-    style: 'sedan',
+    id: 'ferrari-458',
+    make: 'Ferrari',
+    name: '458 Italia Coupe',
+    year: 2015,
+    category: 'supercar',
+    originNote: '4.5L NA V8 · Mid-Engine Benchmark',
+    blurb: '1,485 kg mid-engine weight balance (42/58) with 398 mm Brembo carbon-ceramics. Laser-precise threshold feel.',
+    glbUrl: 'https://cdn.jsdelivr.net/gh/mrdoob/three.js@r188/examples/models/gltf/ferrari.glb',
+    glbYawRad: -Math.PI / 2,
+    useDraco: true,
+    paintableMatPattern: '^body$',
+    mass: 1485,
+    maxBallastKg: 300,
+    lengthMm: 4527,
+    widthMm: 1937,
+    heightMm: 1213,
+    wheelbaseMm: 2650,
+    frontWeightPct: 42,
+    cgHeightMm: 445,
     powertrain: 'ice',
-    freeTier: true,
-    mass: 1390,
-    powerKW: 155,
-    peakTorqueNm: 255,
-    idleRpm: 800,
-    redlineRpm: 6800,
-    shiftUpRpm: 6450,
-    shiftDownRpm: 2600,
-    gearRatios: [3.64, 2.08, 1.36, 1.02, 0.81, 0.66],
-    finalDrive: 4.1,
-    cd: 0.29,
-    frontalArea: 2.22,
-    sideArea: 4.9,
-    liftCoeff: 0.22,
-    crr: 0.012,
-    drive: 'FWD',
-    defaultTire: 'allseason',
-    defaultBrake: 'steel',
-    governorKmh: 215,
-    ungovernedCapKmh: 380,
-    maxSteerDeg: 32,
-    maxBrakeTorqueNm: 2100,
-    length: 4.68,
-    width: 1.82,
-    height: 1.15,
-    wheelRadius: 0.33,
-    wheelWidth: 0.225,
-    axles: [1.38, -1.36],
-    steeredAxles: [0],
-    drivenAxles: [0],
-    suspMin: 0.12,
-    suspMax: 0.34,
-    suspFreq: 2.1,
-    suspDamp: 0.55,
-    antiRollStiffness: 1800,
-    comDrop: 0.22,
-    color: 0x3b6fa0,
-    accentColor: 0x161b22,
-  },
-  {
-    id: 'boreal-b150',
-    brand: 'Boreal Motors',
-    name: 'B-150 4×4 Crew',
-    category: 'pickup',
-    blurb: 'Canada’s #1 half-ton pickup. 3.5L twin-turbo V6 torque with brick aerodynamics.',
-    canadianNote: 'F-Series / Sierra / RAM class · Heavy momentum',
-    style: 'pickup',
-    powertrain: 'ice',
-    freeTier: true,
-    mass: 2380,
-    powerKW: 320,
-    peakTorqueNm: 690,
-    idleRpm: 700,
-    redlineRpm: 5800,
-    shiftUpRpm: 5450,
-    shiftDownRpm: 2000,
-    gearRatios: [4.69, 2.98, 2.15, 1.77, 1.52, 1.27, 1.0, 0.85, 0.69],
-    finalDrive: 3.55,
-    cd: 0.42,
-    frontalArea: 3.55,
-    sideArea: 8.6,
-    liftCoeff: 0.14,
-    crr: 0.014,
-    drive: 'AWD',
-    defaultTire: 'allseason',
-    defaultBrake: 'steel',
-    governorKmh: 185,
-    ungovernedCapKmh: 350,
-    maxSteerDeg: 31,
-    maxBrakeTorqueNm: 3400,
-    length: 5.88,
-    width: 2.04,
-    height: 1.55,
-    wheelRadius: 0.41,
-    wheelWidth: 0.275,
-    axles: [1.85, -1.85],
-    steeredAxles: [0],
-    drivenAxles: [0, 1],
-    suspMin: 0.16,
-    suspMax: 0.44,
-    suspFreq: 1.75,
-    suspDamp: 0.58,
-    antiRollStiffness: 2600,
-    comDrop: 0.28,
-    color: 0xb92c27,
-    accentColor: 0x1e2228,
-  },
-  {
-    id: 'hokkaido-blizzard',
-    brand: 'Hokkaido AWD',
-    name: 'Blizzard ST Rally',
-    category: 'performance',
-    blurb: 'Symmetrical winter-stage weapon. Laughs at Coquihalla snow and black ice.',
-    canadianNote: 'WRX / GR Corolla winter specialist · Studded AWD',
-    style: 'rally',
-    powertrain: 'ice',
-    freeTier: true,
-    mass: 1490,
-    powerKW: 235,
-    peakTorqueNm: 400,
-    idleRpm: 850,
-    redlineRpm: 7200,
-    shiftUpRpm: 6800,
-    shiftDownRpm: 3000,
-    gearRatios: [3.45, 2.16, 1.48, 1.12, 0.88, 0.7],
-    finalDrive: 4.11,
-    cd: 0.33,
-    frontalArea: 2.26,
-    sideArea: 5.1,
-    liftCoeff: -0.08,
-    crr: 0.013,
-    drive: 'AWD',
-    defaultTire: 'winter',
-    defaultBrake: 'steel',
-    governorKmh: 255,
-    ungovernedCapKmh: 390,
-    maxSteerDeg: 33,
-    maxBrakeTorqueNm: 2600,
-    length: 4.55,
-    width: 1.84,
-    height: 1.18,
-    wheelRadius: 0.33,
-    wheelWidth: 0.245,
-    axles: [1.34, -1.34],
-    steeredAxles: [0],
-    drivenAxles: [0, 1],
-    suspMin: 0.12,
-    suspMax: 0.36,
-    suspFreq: 2.4,
-    suspDamp: 0.62,
-    antiRollStiffness: 2400,
-    comDrop: 0.24,
-    color: 0x1748a8,
-    accentColor: 0xd4a62a,
-  },
-  {
-    id: 'boreal-guardian',
-    brand: 'Boreal Motors',
-    name: 'Guardian NHP Pursuit',
-    category: 'canadian',
-    blurb: 'Northland Highway Patrol interceptor. Pursuit AWD, heavy-duty rotors & strobe bar.',
-    canadianNote: 'Original NHP Highway Patrol Utility · 245 km/h',
-    style: 'police',
-    powertrain: 'ice',
-    freeTier: true,
-    mass: 2260,
-    powerKW: 315,
-    peakTorqueNm: 575,
-    idleRpm: 750,
-    redlineRpm: 6200,
-    shiftUpRpm: 5850,
-    shiftDownRpm: 2400,
-    gearRatios: [4.69, 2.98, 2.14, 1.76, 1.52, 1.27, 1.0, 0.85, 0.69],
-    finalDrive: 3.73,
-    cd: 0.36,
-    frontalArea: 2.95,
-    sideArea: 7.4,
-    liftCoeff: 0.1,
-    crr: 0.013,
-    drive: 'AWD',
-    defaultTire: 'allseason',
-    defaultBrake: 'carbon',
-    governorKmh: 245,
-    ungovernedCapKmh: 370,
-    maxSteerDeg: 32,
-    maxBrakeTorqueNm: 3600,
-    length: 5.05,
-    width: 2.0,
-    height: 1.48,
-    wheelRadius: 0.38,
-    wheelWidth: 0.255,
-    axles: [1.52, -1.52],
-    steeredAxles: [0],
-    drivenAxles: [0, 1],
-    suspMin: 0.14,
-    suspMax: 0.38,
-    suspFreq: 2.2,
-    suspDamp: 0.62,
-    antiRollStiffness: 2900,
-    comDrop: 0.28,
-    color: 0x161c26,
-    accentColor: 0xeef3f8,
-  },
-  {
-    id: 'ironwood-hellhound',
-    brand: 'Ironwood Motors',
-    name: 'Hellhound 170',
-    category: 'performance',
-    blurb: '1,020 hp supercharged V8 on RWD rubber. Violent wheelspin, ferocious highway pull.',
-    canadianNote: 'Supercharged drag muscle · Pure RWD throttle control',
-    style: 'muscle',
-    powertrain: 'ice',
-    freeTier: false,
-    mass: 1920,
-    powerKW: 760,
-    peakTorqueNm: 1280,
-    idleRpm: 800,
-    redlineRpm: 6600,
-    shiftUpRpm: 6300,
-    shiftDownRpm: 2500,
-    gearRatios: [4.71, 3.14, 2.11, 1.67, 1.29, 1.0, 0.84, 0.67],
-    finalDrive: 3.09,
-    cd: 0.35,
-    frontalArea: 2.38,
-    sideArea: 5.5,
-    liftCoeff: 0.12,
-    crr: 0.013,
+    powerKW: 419,
+    horsepower: 562,
+    peakTorqueNm: 540,
+    idleRpm: 1050,
+    redlineRpm: 9000,
+    gearRatios: [3.08, 2.18, 1.63, 1.29, 1.03, 0.84, 0.69],
+    finalDrive: 4.18,
     drive: 'RWD',
-    defaultTire: 'semislick',
-    defaultBrake: 'carbon',
-    governorKmh: 332,
-    ungovernedCapKmh: 455,
-    maxSteerDeg: 30,
-    maxBrakeTorqueNm: 3500,
-    length: 5.02,
-    width: 1.98,
-    height: 1.16,
-    wheelRadius: 0.36,
-    wheelWidth: 0.305,
-    axles: [1.48, -1.48],
+    cd: 0.33,
+    frontalArea: 1.98,
+    liftCoeff: -0.42,
+    hasAirBrake: false,
+    tireSizeSpec: '235/35ZR20 F · 295/35ZR20 R',
+    factoryPsi: 32,
+    minPsi: 20,
+    maxPsi: 48,
+    defaultTire: 'oem_summer',
+    rotorSpec: '398 mm F / 360 mm R Brembo CCM',
+    caliperSpec: '6-Piston Aluminum Monobloc',
+    defaultBrake: 'carbon_ceramic',
+    maxBrakeTorqueNm: 4400,
+    length: 4.53,
+    width: 1.94,
+    height: 1.21,
+    wheelRadius: 0.34,
+    wheelWidth: 0.285,
+    axles: [1.33, -1.32],
     steeredAxles: [0],
     drivenAxles: [1],
-    suspMin: 0.11,
-    suspMax: 0.32,
-    suspFreq: 2.45,
-    suspDamp: 0.64,
-    antiRollStiffness: 3200,
-    comDrop: 0.24,
-    color: 0xd9480f,
-    accentColor: 0x111317,
+    suspMin: 0.08,
+    suspMax: 0.24,
+    suspFreq: 3.0,
+    suspDamp: 0.72,
+    antiRollStiffness: 5200,
+    comDrop: 0.22,
+    color: 0xd91e18,
   },
   {
-    id: 'voltaic-spulse',
-    brand: 'Voltaic North',
-    name: 'S-Pulse Tri-Motor',
-    category: 'performance',
-    blurb: 'Instant 1,400 Nm tri-motor electric launch. Crushes 0–300 km/h in silence.',
-    canadianNote: 'Hyper-EV flagship · Cold-soak battery physics in Arctic',
-    style: 'ev_sedan',
-    powertrain: 'ev',
-    freeTier: true,
-    mass: 2180,
-    powerKW: 770,
-    peakTorqueNm: 1420,
-    idleRpm: 0,
-    redlineRpm: 18500,
-    shiftUpRpm: 16200,
-    shiftDownRpm: 6000,
-    gearRatios: [12.5, 7.6], // 2-speed Taycan/Plaid hybrid gearbox for 330+ km/h!
-    finalDrive: 1.0,
-    cd: 0.21,
-    frontalArea: 2.32,
-    sideArea: 5.2,
-    liftCoeff: -0.05,
-    crr: 0.01,
-    drive: 'AWD',
-    defaultTire: 'semislick',
-    defaultBrake: 'carbon',
-    governorKmh: 330,
-    ungovernedCapKmh: 450,
-    maxSteerDeg: 31,
-    maxBrakeTorqueNm: 3800,
-    length: 4.98,
-    width: 1.96,
-    height: 1.12,
-    wheelRadius: 0.35,
+    id: 'bmw-m2-g87',
+    make: 'BMW',
+    name: 'M2 Coupe (G87)',
+    year: 2024,
+    category: 'coupe',
+    originNote: '3.0L S58 Twin-Turbo I6 · Canadian Enthusiast Pick',
+    blurb: '1,725 kg German muscle coupe on 275/285 rubber. Compound iron rotors bite hard cold, but watch fade past 580°C.',
+    glbUrl: 'https://cdn.jsdelivr.net/gh/jiaxiantao/3d-car-viewing@main/public/models/market/sedan-mainstream.glb',
+    glbYawRad: Math.PI / 2,
+    useDraco: true,
+    paintableMatPattern: 'Coloured_Material',
+    mass: 1725,
+    maxBallastKg: 400,
+    lengthMm: 4580,
+    widthMm: 1887,
+    heightMm: 1403,
+    wheelbaseMm: 2747,
+    frontWeightPct: 52,
+    cgHeightMm: 495,
+    powertrain: 'ice',
+    powerKW: 353,
+    horsepower: 473,
+    peakTorqueNm: 600,
+    idleRpm: 800,
+    redlineRpm: 7200,
+    gearRatios: [5.0, 3.2, 2.14, 1.72, 1.31, 1.0, 0.82, 0.64],
+    finalDrive: 3.15,
+    drive: 'RWD',
+    cd: 0.34,
+    frontalArea: 2.24,
+    liftCoeff: -0.1,
+    tireSizeSpec: '275/35ZR19 F · 285/30ZR20 R',
+    factoryPsi: 33,
+    minPsi: 20,
+    maxPsi: 50,
+    defaultTire: 'oem_summer',
+    rotorSpec: '380 mm F / 370 mm R M-Compound Iron',
+    caliperSpec: '6-Piston Fixed M-Caliper',
+    defaultBrake: 'slotted_track',
+    maxBrakeTorqueNm: 4100,
+    length: 4.58,
+    width: 1.89,
+    height: 1.4,
+    wheelRadius: 0.34,
     wheelWidth: 0.275,
-    axles: [1.48, -1.48],
+    axles: [1.37, -1.37],
+    steeredAxles: [0],
+    drivenAxles: [1],
+    suspMin: 0.1,
+    suspMax: 0.28,
+    suspFreq: 2.6,
+    suspDamp: 0.66,
+    antiRollStiffness: 3800,
+    comDrop: 0.24,
+    color: 0x38bdf8,
+  },
+  {
+    id: 'su7-max-ev',
+    make: 'Xiaomi EV',
+    name: 'SU7 Max Dual-Motor AWD',
+    year: 2024,
+    category: 'ev',
+    originNote: '663 hp Dual-Motor Hyper-EV · 0.195 Cd',
+    blurb: 'Ultra-slippery 0.195 Cd aero with 2,205 kg battery mass. Heavy kinetic energy tests Brembo rotors to their thermal limit.',
+    glbUrl: 'https://cdn.jsdelivr.net/gh/jiaxiantao/3d-car-viewing@main/public/models/market/2024_xiaomi_su7_max.glb',
+    glbYawRad: Math.PI / 2,
+    useDraco: false,
+    paintableMatPattern: 'CarPaint_SU7_Base',
+    mass: 2205,
+    maxBallastKg: 450,
+    lengthMm: 4997,
+    widthMm: 1963,
+    heightMm: 1440,
+    wheelbaseMm: 3000,
+    frontWeightPct: 50,
+    cgHeightMm: 440,
+    powertrain: 'ev',
+    powerKW: 495,
+    horsepower: 663,
+    peakTorqueNm: 838,
+    idleRpm: 0,
+    redlineRpm: 19000,
+    gearRatios: [9.8, 6.2],
+    finalDrive: 1.0,
+    drive: 'AWD',
+    cd: 0.195,
+    frontalArea: 2.32,
+    liftCoeff: -0.18,
+    hasAirBrake: true,
+    tireSizeSpec: '245/40ZR20 F · 265/40ZR20 R',
+    factoryPsi: 38,
+    minPsi: 24,
+    maxPsi: 52,
+    defaultTire: 'oem_summer',
+    rotorSpec: '390 mm Ventilated Iron + 0.3g Motor Regen',
+    caliperSpec: '4-Piston Brembo Fixed',
+    defaultBrake: 'slotted_track',
+    maxBrakeTorqueNm: 4500,
+    length: 5.0,
+    width: 1.96,
+    height: 1.44,
+    wheelRadius: 0.35,
+    wheelWidth: 0.255,
+    axles: [1.5, -1.5],
     steeredAxles: [0],
     drivenAxles: [0, 1],
     suspMin: 0.1,
     suspMax: 0.3,
-    suspFreq: 2.55,
+    suspFreq: 2.5,
     suspDamp: 0.68,
-    antiRollStiffness: 3600,
-    comDrop: 0.32, // heavy floor battery pack -> ultra-low CoM!
-    color: 0xdbe3ec,
-    accentColor: 0x0ea5e9,
+    antiRollStiffness: 4000,
+    comDrop: 0.32,
+    color: 0x0ea5e9,
   },
   {
-    id: 'ironwood-apex',
-    brand: 'Ironwood Motors',
-    name: 'Apex ZR Supercar',
-    category: 'performance',
-    blurb: 'Mid-engine twin-turbo V8 track scalpel. Huge aero bite and razor-sharp braking.',
-    canadianNote: '375 km/h supercar · Active aero & carbon rotors',
-    style: 'supercar',
-    powertrain: 'ice',
-    freeTier: false,
-    mass: 1620,
-    powerKW: 795,
-    peakTorqueNm: 1120,
-    idleRpm: 950,
-    redlineRpm: 8200,
-    shiftUpRpm: 7900,
-    shiftDownRpm: 3600,
-    gearRatios: [3.2, 2.25, 1.68, 1.32, 1.05, 0.85, 0.71, 0.59],
-    finalDrive: 3.42,
-    hasAirBrake: true,
-    cd: 0.32,
-    frontalArea: 1.94,
-    sideArea: 4.2,
-    liftCoeff: -0.85,
-    crr: 0.011,
-    drive: 'RWD',
-    defaultTire: 'semislick',
-    defaultBrake: 'carbon',
-    governorKmh: 378,
-    ungovernedCapKmh: 470,
-    maxSteerDeg: 28,
-    maxBrakeTorqueNm: 3900,
-    length: 4.68,
-    width: 2.02,
-    height: 0.92,
-    wheelRadius: 0.34,
-    wheelWidth: 0.315,
-    axles: [1.38, -1.36],
-    steeredAxles: [0],
-    drivenAxles: [1],
-    suspMin: 0.09,
-    suspMax: 0.26,
-    suspFreq: 3.0,
-    suspDamp: 0.7,
-    antiRollStiffness: 4600,
-    comDrop: 0.2,
-    color: 0xf59e0b,
-    accentColor: 0x111317,
-  },
-  {
-    id: 'nordik-valkyrie',
-    brand: 'Nordik Engineering',
-    name: 'Valkyrie Absolut',
-    category: 'hyper',
-    blurb: '1,600 hp carbon Vmax missile. Slippery 0.27 Cd, active airbrake, built for Trap 500.',
-    canadianNote: '510+ km/h hypercar · Active 1.3g airbrake wing',
-    style: 'hypercar',
-    powertrain: 'ice',
-    freeTier: true,
-    mass: 1390,
-    powerKW: 1195,
-    peakTorqueNm: 1500,
-    idleRpm: 1000,
-    redlineRpm: 8600,
-    shiftUpRpm: 8300,
-    shiftDownRpm: 4000,
-    gearRatios: [3.25, 2.32, 1.76, 1.38, 1.11, 0.91, 0.76, 0.64, 0.54],
-    finalDrive: 3.15,
-    hasAirBrake: true,
-    cd: 0.275,
-    frontalArea: 1.88,
-    sideArea: 3.9,
-    liftCoeff: -0.55,
-    crr: 0.01,
+    id: 'rivian-r1s',
+    make: 'Rivian',
+    name: 'R1S Quad-Motor AWD',
+    year: 2024,
+    category: 'suv',
+    originNote: '835 hp Electric 4×4 SUV · BC & Rockies Staple',
+    blurb: '3,170 kg of electric mass! At 300 km/h it carries 11.0 MJ of kinetic energy — you MUST brake early and hold threshold.',
+    glbUrl: 'https://cdn.jsdelivr.net/gh/vinayanand3/jeep-threejs-3d@main/rivian_r1s.glb',
+    glbYawRad: Math.PI / 2,
+    useDraco: false,
+    paintableMatPattern: '^Body$',
+    mass: 3170,
+    maxBallastKg: 600,
+    lengthMm: 5100,
+    widthMm: 2078,
+    heightMm: 1873,
+    wheelbaseMm: 3075,
+    frontWeightPct: 51,
+    cgHeightMm: 640,
+    powertrain: 'ev',
+    powerKW: 623,
+    horsepower: 835,
+    peakTorqueNm: 1231,
+    idleRpm: 0,
+    redlineRpm: 18500,
+    gearRatios: [10.5, 6.8],
+    finalDrive: 1.0,
     drive: 'AWD',
-    defaultTire: 'proto530',
-    defaultBrake: 'airbrake',
-    governorKmh: 515,
-    ungovernedCapKmh: 585,
-    maxSteerDeg: 26,
-    maxBrakeTorqueNm: 4500,
-    length: 4.78,
-    width: 2.06,
-    height: 0.86,
+    cd: 0.30,
+    frontalArea: 3.35,
+    liftCoeff: 0.08,
+    tireSizeSpec: '275/50R22 Pirelli Scorpion All-Terrain',
+    factoryPsi: 48,
+    minPsi: 30,
+    maxPsi: 62,
+    defaultTire: 'allweather',
+    rotorSpec: '395 mm Heavy-Duty Vented Iron + Regen',
+    caliperSpec: '6-Piston Heavy EV Caliper',
+    defaultBrake: 'oem_iron',
+    maxBrakeTorqueNm: 5400,
+    length: 5.1,
+    width: 2.08,
+    height: 1.87,
+    wheelRadius: 0.41,
+    wheelWidth: 0.275,
+    axles: [1.54, -1.53],
+    steeredAxles: [0],
+    drivenAxles: [0, 1],
+    suspMin: 0.14,
+    suspMax: 0.42,
+    suspFreq: 1.95,
+    suspDamp: 0.62,
+    antiRollStiffness: 3400,
+    comDrop: 0.3,
+    color: 0x2f6b4f,
+  },
+  {
+    id: 'amg-g63',
+    make: 'Mercedes-AMG',
+    name: 'G 63 4MATIC V8',
+    year: 2025,
+    category: 'suv',
+    originNote: '4.0L Biturbo V8 · Toronto & Vancouver Icon',
+    blurb: '2,560 kg body-on-frame brick (0.54 Cd, 710 mm CG). Pitches dramatically under braking and boils factory iron discs fast.',
+    glbUrl: 'https://cdn.jsdelivr.net/gh/jiaxiantao/3d-car-viewing@main/public/models/market/2025_mercedes-benz_g-class_amg_g_63.glb',
+    glbYawRad: Math.PI / 2,
+    useDraco: false,
+    paintableMatPattern: 'MMAT_CarPaint',
+    mass: 2560,
+    maxBallastKg: 550,
+    lengthMm: 4873,
+    widthMm: 1984,
+    heightMm: 1966,
+    wheelbaseMm: 2890,
+    frontWeightPct: 54,
+    cgHeightMm: 710,
+    powertrain: 'ice',
+    powerKW: 430,
+    horsepower: 577,
+    peakTorqueNm: 850,
+    idleRpm: 750,
+    redlineRpm: 6800,
+    gearRatios: [5.35, 3.24, 2.25, 1.64, 1.21, 1.0, 0.86, 0.72, 0.60],
+    finalDrive: 3.45,
+    drive: 'AWD',
+    cd: 0.54,
+    frontalArea: 3.28,
+    liftCoeff: 0.16,
+    tireSizeSpec: '295/40ZR22 Continental SportContact',
+    factoryPsi: 39,
+    minPsi: 24,
+    maxPsi: 55,
+    defaultTire: 'allweather',
+    rotorSpec: '400 mm F / 370 mm R Cross-Drilled Iron',
+    caliperSpec: '6-Piston AMG Red Fixed',
+    defaultBrake: 'oem_iron',
+    maxBrakeTorqueNm: 4900,
+    length: 4.87,
+    width: 1.98,
+    height: 1.97,
+    wheelRadius: 0.39,
+    wheelWidth: 0.295,
+    axles: [1.45, -1.44],
+    steeredAxles: [0],
+    drivenAxles: [0, 1],
+    suspMin: 0.14,
+    suspMax: 0.42,
+    suspFreq: 1.9,
+    suspDamp: 0.6,
+    antiRollStiffness: 3200,
+    comDrop: 0.28,
+    color: 0x1e293b,
+  },
+  {
+    id: 'brabus-g900',
+    make: 'Brabus',
+    name: '900 Rocket Edition 4×4',
+    year: 2024,
+    category: 'suv',
+    originNote: '900 hp 4.5L Twin-Turbo V8 · Carbon Widebody',
+    blurb: '900 hp / 1,250 Nm widebody monster on 305-section 23-inch rubber with upgraded carbon-ceramic stopping power.',
+    glbUrl: 'https://cdn.jsdelivr.net/gh/jiaxiantao/3d-car-viewing@main/public/models/market/offroad-mainstream.glb',
+    glbYawRad: Math.PI / 2,
+    useDraco: true,
+    mass: 2640,
+    maxBallastKg: 550,
+    lengthMm: 4890,
+    widthMm: 2040,
+    heightMm: 1960,
+    wheelbaseMm: 2890,
+    frontWeightPct: 54,
+    cgHeightMm: 685,
+    powertrain: 'ice',
+    powerKW: 662,
+    horsepower: 900,
+    peakTorqueNm: 1250,
+    idleRpm: 800,
+    redlineRpm: 7000,
+    gearRatios: [5.35, 3.24, 2.25, 1.64, 1.21, 1.0, 0.86, 0.72, 0.60],
+    finalDrive: 3.3,
+    drive: 'AWD',
+    cd: 0.51,
+    frontalArea: 3.36,
+    liftCoeff: 0.05,
+    tireSizeSpec: '305/35ZR23 Yokohama Advan Sport',
+    factoryPsi: 41,
+    minPsi: 26,
+    maxPsi: 56,
+    defaultTire: 'oem_summer',
+    rotorSpec: '410 mm Carbon-Ceramic Vented Discs',
+    caliperSpec: '6-Piston Brabus Monobloc',
+    defaultBrake: 'carbon_ceramic',
+    maxBrakeTorqueNm: 5600,
+    length: 4.89,
+    width: 2.04,
+    height: 1.96,
+    wheelRadius: 0.4,
+    wheelWidth: 0.305,
+    axles: [1.45, -1.44],
+    steeredAxles: [0],
+    drivenAxles: [0, 1],
+    suspMin: 0.13,
+    suspMax: 0.38,
+    suspFreq: 2.15,
+    suspDamp: 0.65,
+    antiRollStiffness: 4100,
+    comDrop: 0.28,
+    color: 0x0f172a,
+  },
+  {
+    id: 'lambo-aventador',
+    make: 'Lamborghini',
+    name: 'Aventador LP 780-4',
+    year: 2022,
+    category: 'supercar',
+    originNote: '6.5L NA V12 AWD · Active Aero Airbrake',
+    blurb: '780 hp screaming V12 with AWD traction, 355-width rear steamrollers, active aero rear wing & massive 400 mm CCM brakes.',
+    glbUrl: 'https://cdn.jsdelivr.net/gh/moizahmad418/aventador-3d-configurator@main/src/static/assets/aventador/model.glb',
+    glbYawRad: Math.PI,
+    useDraco: false,
+    paintableMatPattern: 'Mt_Body',
+    mass: 1550,
+    maxBallastKg: 250,
+    lengthMm: 4868,
+    widthMm: 2098,
+    heightMm: 1136,
+    wheelbaseMm: 2700,
+    frontWeightPct: 43,
+    cgHeightMm: 420,
+    powertrain: 'ice',
+    powerKW: 574,
+    horsepower: 770,
+    peakTorqueNm: 720,
+    idleRpm: 1100,
+    redlineRpm: 8700,
+    gearRatios: [3.91, 2.44, 1.81, 1.46, 1.19, 0.97, 0.84],
+    finalDrive: 2.86,
+    drive: 'AWD',
+    cd: 0.33,
+    frontalArea: 1.95,
+    liftCoeff: -0.78,
+    hasAirBrake: true,
+    tireSizeSpec: '255/30ZR20 F · 355/25ZR21 R Pirelli P Zero Corsa',
+    factoryPsi: 33,
+    minPsi: 22,
+    maxPsi: 48,
+    defaultTire: 'r_slick',
+    rotorSpec: '400 mm F / 380 mm R CCM Carbon-Ceramic',
+    caliperSpec: '6-Piston F / 4-Piston R Monobloc',
+    defaultBrake: 'carbon_ceramic',
+    maxBrakeTorqueNm: 5200,
+    length: 4.87,
+    width: 2.1,
+    height: 1.14,
     wheelRadius: 0.35,
-    wheelWidth: 0.325,
-    axles: [1.4, -1.38],
+    wheelWidth: 0.335,
+    axles: [1.35, -1.35],
     steeredAxles: [0],
     drivenAxles: [0, 1],
     suspMin: 0.08,
-    suspMax: 0.24,
+    suspMax: 0.22,
     suspFreq: 3.3,
     suspDamp: 0.74,
-    antiRollStiffness: 5600,
-    comDrop: 0.18,
-    color: 0xd92626,
-    accentColor: 0x0f1218,
+    antiRollStiffness: 6200,
+    comDrop: 0.2,
+    color: 0xf59e0b,
   },
   {
-    id: 'timberline-w990',
-    brand: 'Timberline Heavy',
-    name: 'W990 Highway Semi',
-    category: 'commercial',
-    blurb: '36 tonnes of BC lumber (63.5t B-Train option!). Real air-brake lag, Jake brake & ON/QC 105 km/h ECM limiter.',
-    canadianNote: 'Delete ECM limiter in Garage! Jake brake [J]',
-    style: 'semi',
-    powertrain: 'diesel',
-    freeTier: true,
-    mass: 36000,
-    powerKW: 450,
-    peakTorqueNm: 2780,
-    idleRpm: 600,
-    redlineRpm: 2150,
-    shiftUpRpm: 1950,
-    shiftDownRpm: 1150,
-    gearRatios: [12.8, 9.25, 6.76, 4.9, 3.58, 2.61, 1.89, 1.38, 1.0, 0.73],
-    finalDrive: 3.42,
-    hasJakeBrake: true,
-    airBrakeLagS: 0.44,
-    cd: 0.66,
-    frontalArea: 9.8,
-    sideArea: 48.0,
-    liftCoeff: 0.04,
-    crr: 0.007,
-    drive: 'RWD',
-    defaultTire: 'allseason',
-    defaultBrake: 'steel',
-    governorKmh: 105, // Authentic Ontario/Quebec mandatory truck speed limiter!
-    ungovernedCapKmh: 210,
-    maxSteerDeg: 28,
-    maxBrakeTorqueNm: 14500,
-    length: 16.2,
-    width: 2.58,
-    height: 3.4,
-    wheelRadius: 0.52,
-    wheelWidth: 0.31,
-    axles: [6.7, 2.7, 1.4, -5.6, -6.9],
-    steeredAxles: [0],
-    drivenAxles: [1, 2],
-    suspMin: 0.18,
-    suspMax: 0.48,
-    suspFreq: 1.5,
-    suspDamp: 0.65,
-    antiRollStiffness: 18000,
-    comDrop: 0.35,
-    color: 0x1e5c42,
-    accentColor: 0xcbd5e1,
-  },
-  {
-    id: 'timberline-plow',
-    brand: 'Timberline Heavy',
-    name: 'WinterKing Wing Plow',
-    category: 'canadian',
-    blurb: '22-tonne municipal tandem snowplow with front steel blade, salt hopper & amber beacons.',
-    canadianNote: 'Trans-Canada winter legend · Unstoppable momentum',
-    style: 'snowplow',
-    powertrain: 'diesel',
-    freeTier: false,
-    mass: 22500,
-    powerKW: 415,
-    peakTorqueNm: 2450,
-    idleRpm: 650,
-    redlineRpm: 2200,
-    shiftUpRpm: 2000,
-    shiftDownRpm: 1150,
-    gearRatios: [11.2, 8.1, 5.9, 4.3, 3.1, 2.25, 1.62, 1.18, 0.86],
-    finalDrive: 3.73,
-    hasJakeBrake: true,
-    airBrakeLagS: 0.38,
-    cd: 0.92,
-    frontalArea: 9.6,
-    sideArea: 28.0,
-    liftCoeff: 0.02,
-    crr: 0.009,
-    drive: 'AWD',
-    defaultTire: 'winter',
-    defaultBrake: 'steel',
-    governorKmh: 105,
-    ungovernedCapKmh: 195,
-    maxSteerDeg: 29,
-    maxBrakeTorqueNm: 12000,
-    length: 9.4,
-    width: 2.65,
-    height: 3.1,
-    wheelRadius: 0.52,
-    wheelWidth: 0.32,
-    axles: [3.2, -1.8, -3.1],
-    steeredAxles: [0],
-    drivenAxles: [0, 1, 2],
-    suspMin: 0.16,
-    suspMax: 0.44,
-    suspFreq: 1.65,
-    suspDamp: 0.65,
-    antiRollStiffness: 15000,
-    comDrop: 0.38,
-    color: 0xeab308,
-    accentColor: 0x1e293b,
-  },
-  {
-    id: 'glacierpro-500',
-    brand: 'Laurentian Utility',
-    name: 'GlacierPro 500 Resurfacer',
-    category: 'canadian',
-    blurb: '3.8 tonnes of rink-polishing Canadian pride. 22 km/h stock — bolt on JATO rockets to break reality.',
-    canadianNote: 'Arena Ice Resurfacer · Ultimate Garage Tuning Meme',
-    style: 'resurfacer',
-    powertrain: 'ice',
-    freeTier: true,
-    mass: 3800,
-    powerKW: 75,
-    peakTorqueNm: 210,
-    idleRpm: 750,
-    redlineRpm: 4200,
-    shiftUpRpm: 3900,
-    shiftDownRpm: 1600,
-    gearRatios: [6.5, 4.0, 2.4, 1.5, 1.0],
-    finalDrive: 4.88,
-    cd: 0.95,
-    frontalArea: 4.5,
-    sideArea: 8.8,
-    liftCoeff: 0.05,
-    crr: 0.018,
-    drive: 'AWD',
-    defaultTire: 'winter',
-    defaultBrake: 'steel',
-    governorKmh: 24,
-    ungovernedCapKmh: 360,
-    maxSteerDeg: 35,
-    maxBrakeTorqueNm: 4200,
-    length: 4.15,
-    width: 2.15,
-    height: 1.95,
-    wheelRadius: 0.36,
-    wheelWidth: 0.25,
-    axles: [1.3, -1.25],
-    steeredAxles: [0],
-    drivenAxles: [0, 1],
-    suspMin: 0.1,
-    suspMax: 0.28,
-    suspFreq: 2.2,
-    suspDamp: 0.68,
-    antiRollStiffness: 4000,
-    comDrop: 0.34,
-    color: 0xf1f5f9,
-    accentColor: 0xdc2626,
-  },
-  {
-    id: 'northstar-j600',
-    brand: 'Northstar Experimental',
-    name: 'Afterburner J-600 LSR',
-    category: 'hyper',
-    blurb: 'Hybrid turbine + afterburning jet land-speed streamliner. Solid aluminum wheels & drogue chute for Trap 600.',
-    canadianNote: '640+ km/h Tier 5 King · Press [Space] >250 for Drogue Chute',
-    style: 'jet_lsr',
+    id: 'northstar-x600',
+    make: 'Khronos / Northstar',
+    name: 'X-600 Aero Streamliner',
+    year: 2026,
+    category: 'supercar',
+    originNote: '1,850 hp Hybrid Turbine · 500–600 km/h Vmax King',
+    blurb: '1,360 kg ground-effect prototype with 1.4g active airbrake + automatic 450+ km/h drogue chute for surviving Trap 600.',
+    glbUrl: 'https://cdn.jsdelivr.net/gh/KhronosGroup/glTF-Sample-Assets@main/Models/CarConcept/glTF-Binary/CarConcept.glb',
+    glbYawRad: Math.PI / 2,
+    useDraco: false,
+    paintableMatPattern: 'Paint',
+    mass: 1360,
+    maxBallastKg: 250,
+    lengthMm: 4620,
+    widthMm: 2050,
+    heightMm: 1120,
+    wheelbaseMm: 2780,
+    frontWeightPct: 44,
+    cgHeightMm: 390,
     powertrain: 'jet',
-    freeTier: false,
-    mass: 1420,
-    powerKW: 1850,
-    peakTorqueNm: 2200,
-    idleRpm: 1500,
-    redlineRpm: 12000,
-    shiftUpRpm: 11400,
-    shiftDownRpm: 5000,
-    gearRatios: [2.8, 1.95, 1.45, 1.12, 0.88, 0.72, 0.58],
-    finalDrive: 2.55,
-    jetThrustN: 24500, // ~24.5 kN afterburner jet thrust!
-    hasChute: true,
-    hasAirBrake: true,
-    cd: 0.16,
-    frontalArea: 1.55,
-    sideArea: 6.4,
-    liftCoeff: -0.45,
-    crr: 0.008,
+    powerKW: 1380,
+    horsepower: 1850,
+    peakTorqueNm: 1650,
+    idleRpm: 1400,
+    redlineRpm: 11500,
+    gearRatios: [2.9, 2.05, 1.52, 1.18, 0.94, 0.76, 0.62],
+    finalDrive: 2.65,
     drive: 'AWD',
-    defaultTire: 'lsr_solid',
-    defaultBrake: 'airbrake',
-    governorKmh: 660,
-    ungovernedCapKmh: 740,
-    maxSteerDeg: 18,
-    maxBrakeTorqueNm: 5400,
-    length: 7.4,
-    width: 1.95,
-    height: 0.84,
-    wheelRadius: 0.36,
-    wheelWidth: 0.24,
-    axles: [2.45, -2.35],
+    cd: 0.21,
+    frontalArea: 1.78,
+    liftCoeff: -1.15,
+    hasAirBrake: true,
+    hasChute: true,
+    tireSizeSpec: '325/25ZR21 Carbon-Belted 650 km/h LSR',
+    factoryPsi: 44,
+    minPsi: 28,
+    maxPsi: 58,
+    defaultTire: 'r_slick',
+    rotorSpec: '420 mm F / 400 mm R Brembo CCM-R + Airbrake',
+    caliperSpec: '8-Piston Titanium Endurance',
+    defaultBrake: 'carbon_ceramic',
+    maxBrakeTorqueNm: 5800,
+    length: 4.62,
+    width: 2.05,
+    height: 1.12,
+    wheelRadius: 0.35,
+    wheelWidth: 0.325,
+    axles: [1.39, -1.39],
     steeredAxles: [0],
     drivenAxles: [0, 1],
     suspMin: 0.07,
     suspMax: 0.2,
     suspFreq: 3.6,
     suspDamp: 0.78,
-    antiRollStiffness: 7500,
-    comDrop: 0.2,
-    color: 0x0f172a,
-    accentColor: 0x38bdf8,
+    antiRollStiffness: 7200,
+    comDrop: 0.18,
+    color: 0xb91c1c,
+  },
+  {
+    id: 'freight-heavy-rig',
+    make: 'Trans-Canada Freight',
+    name: 'Class-8 Heavy Haul Rig',
+    year: 2024,
+    category: 'heavy',
+    originNote: '18.5t Empty / 36.3t Loaded · 0.45s Air-Brake Lag!',
+    blurb: '18,500 kg commercial hauler (loadable to 36,300 kg!). Pneumatic air brakes take 0.45s to build pressure — brake early or obliterate the wall!',
+    glbUrl: 'https://cdn.jsdelivr.net/gh/KhronosGroup/glTF-Sample-Assets@main/Models/CesiumMilkTruck/glTF-Binary/CesiumMilkTruck.glb',
+    glbYawRad: Math.PI / 2,
+    useDraco: false,
+    addTrailer: true,
+    mass: 18500,
+    maxBallastKg: 17800, // Full 36,300 kg Trans-Canada loaded weight!
+    lengthMm: 10800,
+    widthMm: 2550,
+    heightMm: 3350,
+    wheelbaseMm: 6200,
+    frontWeightPct: 46,
+    cgHeightMm: 1280,
+    powertrain: 'diesel',
+    powerKW: 451,
+    horsepower: 605,
+    peakTorqueNm: 2780,
+    idleRpm: 600,
+    redlineRpm: 2150,
+    gearRatios: [11.5, 8.2, 5.9, 4.3, 3.1, 2.25, 1.62, 1.18, 0.86],
+    finalDrive: 3.55,
+    drive: 'RWD',
+    cd: 0.64,
+    frontalArea: 8.6,
+    liftCoeff: 0.04,
+    airBrakeLagS: 0.45,
+    tireSizeSpec: '11R22.5 Michelin X Line Energy Dual-Axle',
+    factoryPsi: 100,
+    minPsi: 65,
+    maxPsi: 125,
+    defaultTire: 'allweather',
+    rotorSpec: '430 mm Bendix Pneumatic Air Disc (0.45s Lag)',
+    caliperSpec: 'Dual-Chamber Air Actuator',
+    defaultBrake: 'oem_iron',
+    maxBrakeTorqueNm: 24000,
+    length: 10.8,
+    width: 2.55,
+    height: 3.35,
+    wheelRadius: 0.51,
+    wheelWidth: 0.31,
+    axles: [3.8, -1.2, -3.4],
+    steeredAxles: [0],
+    drivenAxles: [1, 2],
+    suspMin: 0.16,
+    suspMax: 0.45,
+    suspFreq: 1.55,
+    suspDamp: 0.65,
+    antiRollStiffness: 18000,
+    comDrop: 0.35,
+    color: 0xe2e8f0,
   },
 ];
 
@@ -758,94 +666,146 @@ export const vehicleById = (id: string) => VEHICLES.find((v) => v.id === id);
 
 export function defaultTuningFor(spec: VehicleSpec): TuningConfig {
   return {
-    powerStage: 'stock',
-    ecmDelete: false,
+    tirePsi: spec.factoryPsi,
     tireCompound: spec.defaultTire,
     brakeKit: spec.defaultBrake,
-    aeroKit: 'stock',
+    absOn: false, // Signature mechanical gameplay: Manual [SPACEBAR] threshold braking by default (1-click ABS toggle in HUD!)
     ballastKg: 0,
-    brakeBias: 0.66,
-    transmission: 'auto',
-    bTrainLoad: false,
+    brakeBias: spec.frontWeightPct >= 50 ? 0.66 : 0.61,
+  };
+}
+
+export interface TirePressureDiagnosis {
+  optimalPsi: number;
+  deltaPsi: number;
+  contactPatchEfficiency: number; // 0.68 .. 1.00
+  lockupThreshold: number; // 0.58 .. 0.94 brake demand before wheel lockup
+  hydroplaneSpeedKmh: number; // Vp = 16.65 * sqrt(PSI)
+  blowoutRisk: 'LOW' | 'MODERATE' | 'CRITICAL';
+  statusLabel: 'OPTIMAL' | 'UNDER-INFLATED' | 'OVER-INFLATED';
+}
+
+export function diagnoseTirePressure(
+  spec: VehicleSpec,
+  tuning: TuningConfig,
+  biomeId: BiomeId,
+  surfaceOverride?: Surface,
+): TirePressureDiagnosis {
+  const biome = BIOMES[biomeId];
+  const surface = surfaceOverride ?? biome.defaultSurface;
+  // Cold ambient pressure compensation (+1 PSI per 6°C below 18°C)
+  const coldOffset = clamp((18 - biome.tempC) / 6, -1.5, 6.5);
+  // Wet wants +2 PSI to evacuate standing water; snow/ice wants -3.5 PSI for wider footprint
+  const surfaceOffset = surface === 'wet' ? 2.0 : surface === 'snow' ? -3.0 : surface === 'ice' ? -4.0 : 0;
+  // Load offset (+1 PSI per 8% mass added)
+  const loadRatio = tuning.ballastKg / Math.max(1000, spec.mass);
+  const loadOffset = loadRatio * (spec.factoryPsi * 0.25);
+
+  const optimalPsi = Math.round((spec.factoryPsi + coldOffset + surfaceOffset + loadOffset) * 2) / 2;
+  const deltaPsi = tuning.tirePsi - optimalPsi;
+  const span = spec.factoryPsi > 70 ? 22 : 11; // commercial truck vs passenger tire tolerance
+  const normErr = Math.abs(deltaPsi) / span;
+
+  // Bell-curve contact patch grip efficiency
+  const contactPatchEfficiency = clamp(1 - normErr * normErr * 0.24, 0.70, 1.0);
+
+  // Over-inflated tires shrink contact center and lock up MUCH easier under Spacebar!
+  const overPenalty = deltaPsi > 0 ? clamp(deltaPsi / (span * 1.4), 0, 0.24) : clamp(-deltaPsi / (span * 2.5), 0, 0.10);
+  const lockupThreshold = clamp(0.90 - overPenalty, 0.58, 0.93);
+
+  // NASA Horne hydroplaning onset: Vp (km/h) ≈ 16.65 * sqrt(PSI)
+  const hydroplaneSpeedKmh = Math.round(16.65 * Math.sqrt(Math.max(12, tuning.tirePsi)));
+
+  const blowoutRisk: 'LOW' | 'MODERATE' | 'CRITICAL' =
+    deltaPsi < -span * 0.75 ? 'CRITICAL' : deltaPsi < -span * 0.4 ? 'MODERATE' : 'LOW';
+
+  const statusLabel: 'OPTIMAL' | 'UNDER-INFLATED' | 'OVER-INFLATED' =
+    Math.abs(deltaPsi) <= (spec.factoryPsi > 70 ? 4 : 1.5)
+      ? 'OPTIMAL'
+      : deltaPsi < 0
+        ? 'UNDER-INFLATED'
+        : 'OVER-INFLATED';
+
+  return {
+    optimalPsi,
+    deltaPsi,
+    contactPatchEfficiency,
+    lockupThreshold,
+    hydroplaneSpeedKmh,
+    blowoutRisk,
+    statusLabel,
   };
 }
 
 export interface EffectiveVehicleSpec extends VehicleSpec {
   effectiveMass: number;
-  effectivePowerKW: number;
-  effectiveTorqueNm: number;
   effectiveCdA: number;
-  effectiveLiftCoeff: number;
-  effectiveGovernorKmh: number;
-  effectiveJetThrustN: number;
   tire: TireCompoundSpec;
+  psiDiag: TirePressureDiagnosis;
   brakeFadeTempC: number;
-  brakeMaxMult: number;
+  brakePowerMult: number;
   activeAirBrake: boolean;
+  absOn: boolean;
   brakeBias: number;
-  transmission: 'auto' | 'manual';
-  estimatedTopSpeedKmh: number;
+  predictedStopDistM: number;
 }
 
-export function resolveVehicleSpec(base: VehicleSpec, tuning: TuningConfig): EffectiveVehicleSpec {
-  const powerMult =
-    tuning.powerStage === 'stock'
-      ? 1.0
-      : tuning.powerStage === 'stage1'
-        ? 1.18
-        : tuning.powerStage === 'twinturbo'
-          ? 1.5
-          : tuning.powerStage === 'hyperbuild'
-            ? 2.15
-            : 2.35; // jato also adds direct rocket thrust
-
-  const jatoThrust = tuning.powerStage === 'jato' ? 18500 : 0;
-  const bTrainExtra = base.style === 'semi' && tuning.bTrainLoad ? 27500 : 0;
-  const effectiveMass = Math.max(700, base.mass + tuning.ballastKg + bTrainExtra);
-  const effectivePowerKW = base.powerKW * powerMult;
-  const effectiveTorqueNm = base.peakTorqueNm * powerMult;
-
-  const cdMult = tuning.aeroKit === 'vmax' ? 0.82 : tuning.aeroKit === 'downforce' ? 1.14 : 1.0;
-  const liftDelta = tuning.aeroKit === 'downforce' ? -0.85 : tuning.aeroKit === 'vmax' ? 0.12 : 0;
-  const effectiveCdA = base.cd * base.frontalArea * cdMult;
-  const effectiveLiftCoeff = base.liftCoeff + liftDelta;
-
-  const effectiveGovernorKmh =
-    tuning.ecmDelete || tuning.powerStage === 'hyperbuild' || tuning.powerStage === 'jato'
-      ? Math.max(base.ungovernedCapKmh, tuning.powerStage === 'jato' ? 680 : base.ungovernedCapKmh)
-      : base.governorKmh;
-
+export function resolveVehicleSpec(
+  base: VehicleSpec,
+  tuning: TuningConfig,
+  biomeId: BiomeId = 'shield',
+  targetKmh = 300,
+  surfaceOverride?: Surface,
+): EffectiveVehicleSpec {
+  const biome = BIOMES[biomeId];
+  const surface = surfaceOverride ?? biome.defaultSurface;
+  const effectiveMass = Math.max(900, base.mass + tuning.ballastKg);
+  const effectiveCdA = base.cd * base.frontalArea;
   const tire = TIRE_COMPOUNDS[tuning.tireCompound];
-  const brakeFadeTempC = tuning.brakeKit === 'steel' ? 540 : 1020;
-  const brakeMaxMult = tuning.brakeKit === 'steel' ? 1.0 : tuning.brakeKit === 'carbon' ? 1.24 : 1.32;
-  const activeAirBrake = Boolean(base.hasAirBrake || tuning.brakeKit === 'airbrake');
-  const effectiveJetThrustN = (base.jetThrustN ?? 0) + jatoThrust;
+  const psiDiag = diagnoseTirePressure(base, tuning, biomeId, surfaceOverride);
 
-  // Physics-based theoretical Vmax estimate (balancing power + thrust against aero drag + crr at sea level)
-  let estV = 10;
-  for (let v = 10; v <= 220; v += 2) {
-    const fDrive = (effectivePowerKW * 1000 * 0.86) / Math.max(v, 5) + effectiveJetThrustN;
-    const fResist = 0.5 * 1.225 * effectiveCdA * v * v + tire.crr * effectiveMass * 9.81;
-    if (fDrive >= fResist) estV = v;
-    else break;
+  const brakeFadeTempC =
+    tuning.brakeKit === 'oem_iron' ? 540 : tuning.brakeKit === 'slotted_track' ? 690 : 1040;
+  const brakePowerMult =
+    tuning.brakeKit === 'oem_iron' ? 1.0 : tuning.brakeKit === 'slotted_track' ? 1.12 : 1.26;
+  const activeAirBrake = Boolean(base.hasAirBrake);
+
+  // Analytical 0-Stop Braking Distance Estimate from targetKmh (matches Jolt + 480 Hz brake model)
+  const tireMu =
+    surface === 'dry' ? tire.dryGrip : surface === 'wet' ? tire.wetGrip : surface === 'snow' ? tire.snowGrip : tire.iceGrip;
+  const effMu = tireMu * psiDiag.contactPatchEfficiency * brakePowerMult * 0.94;
+
+  let v = targetKmh / 3.6;
+  let dist = v * ((base.airBrakeLagS ?? 0.04) + 0.14); // pneumatic/hydraulic ramp-up distance
+  const dt = 0.05;
+  let rotorT = Math.max(35, biome.tempC + 25);
+  const heatCap = (brakeFadeTempC > 900 ? 7400 : 4600) * clamp(effectiveMass / 1650, 0.85, 2.2);
+  while (v > 0.5 && dist < 2500) {
+    const q = 0.5 * 1.225 * v * v;
+    const drag = q * (effectiveCdA + (activeAirBrake ? 1.05 : 0) + (base.hasChute && v > 85 ? 4.8 : 0));
+    const downforce = q * (-base.liftCoeff * base.frontalArea + (activeAirBrake ? 1.15 : 0));
+    const fade = clamp(1 - Math.max(0, rotorT - brakeFadeTempC) / 350, 0.38, 1.0);
+    const hydro = surface === 'wet' && v * 3.6 > psiDiag.hydroplaneSpeedKmh
+      ? clamp((v * 3.6 - psiDiag.hydroplaneSpeedKmh) / 140, 0, 0.55)
+      : 0;
+    const normalN = Math.max(effectiveMass * G * 0.4, effectiveMass * G + Math.max(0, downforce));
+    const decel = (drag + normalN * effMu * fade * (1 - hydro)) / effectiveMass;
+    rotorT += (normalN * effMu * v * 0.58 * dt) / heatCap;
+    v = Math.max(0, v - decel * dt);
+    dist += v * dt;
   }
-  const estimatedTopSpeedKmh = Math.round(Math.min(effectiveGovernorKmh, estV * 3.6));
 
   return {
     ...base,
     effectiveMass,
-    effectivePowerKW,
-    effectiveTorqueNm,
     effectiveCdA,
-    effectiveLiftCoeff,
-    effectiveGovernorKmh,
-    effectiveJetThrustN,
     tire,
+    psiDiag,
     brakeFadeTempC,
-    brakeMaxMult,
+    brakePowerMult,
     activeAirBrake,
+    absOn: tuning.absOn,
     brakeBias: tuning.brakeBias,
-    transmission: tuning.transmission,
-    estimatedTopSpeedKmh,
+    predictedStopDistM: Math.round(dist),
   };
 }

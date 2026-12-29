@@ -178,14 +178,15 @@ export class BroadcastRenderPipeline {
       preserveDrawingBuffer: false,
     });
     this.renderer.toneMapping = THREE.AgXToneMapping;
-    this.renderer.toneMappingExposure = 0.94;
+    this.renderer.toneMappingExposure = 0.76;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.shadowMap.enabled = this.preset.shadowsEnabled;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
     this.composer = new EffectComposer(this.renderer);
     this.composer.addPass(new RenderPass(scene, camera));
-    this.bloomPass = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 0.22, 0.35, 1.15);
+    // High HDR threshold (1.95) so ONLY emissive brake lights & molten rotors bloom — zero sky/car washout!
+    this.bloomPass = new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 0.16, 0.24, 1.95);
     this.bloomPass.enabled = this.preset.bloomEnabled;
     this.composer.addPass(this.bloomPass);
 
@@ -224,9 +225,9 @@ export class BroadcastRenderPipeline {
   }
 
   updateFX(speedKmh: number, rainIntensity: number, damageFlash: number, timeS: number) {
-    const speedNorm = Math.max(0, Math.min(1, (speedKmh - 140) / 420));
-    this.speedPass.uniforms.uSpeedBlur.value = speedNorm * speedNorm;
-    this.speedPass.uniforms.uChromatic.value = Math.max(0, (speedKmh - 260) / 360);
+    const speedNorm = Math.max(0, Math.min(1.25, (speedKmh - 95) / 290));
+    this.speedPass.uniforms.uSpeedBlur.value = speedNorm * speedNorm * 1.15;
+    this.speedPass.uniforms.uChromatic.value = Math.max(0, (speedKmh - 220) / 320);
     this.speedPass.uniforms.uRainIntensity.value = rainIntensity;
     this.speedPass.uniforms.uTime.value = timeS;
     this.speedPass.uniforms.uDamageFlash.value = damageFlash;
