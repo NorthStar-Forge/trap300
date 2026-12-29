@@ -1,0 +1,481 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>TRAP 300 — High-Speed Mechanical Braking &amp; Vehicle Physics Simulator</title>
+    <meta
+      name="description"
+      content="Launch real 3D supercars, EVs, SUVs and 36-ton rigs to 200–600 km/h on Canadian highways and master real Spacebar threshold braking, tire PSI contact-patch physics, and rotor thermals."
+    />
+    <meta property="og:title" content="TRAP 300 — Auto-Launch to 300+ KM/H. Spacebar Decides." />
+    <meta
+      property="og:description"
+      content="Real 3D vehicles, 240 Hz Jolt physics, live tire PSI contact-patch mechanics, glowing brake rotors, and threshold braking."
+    />
+    <meta property="og:type" content="website" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Chakra+Petch:ital,wght@0,500;0,600;0,700;1,700&family=JetBrains+Mono:wght@500;700;800&display=swap"
+      rel="stylesheet"
+    />
+
+    <script type="importmap">
+      {
+        "imports": {
+          "three": "https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js",
+          "three/examples/jsm/": "https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/",
+          "jolt-physics/wasm-compat": "https://cdn.jsdelivr.net/npm/jolt-physics@1.1.2/dist/jolt-physics.wasm.js"
+        }
+      }
+    </script>
+    <script type="module" crossorigin src="/assets/index-_s7rbfa3.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BdC6LOKz.css">
+  </head>
+  <body>
+    <canvas id="scene"></canvas>
+
+    <!-- TOP MOTORSPORT BROADCAST BAR -->
+    <header id="topbar">
+      <div class="brand-lockup">
+        <span class="brand-slashes">//</span>
+        <div class="brand-titles">
+          <strong>TRAP <em>300</em></strong>
+          <span>MECHANICAL BRAKING SIM</span>
+        </div>
+      </div>
+
+      <!-- Speed Trap Target Selector (200 - 600 KM/H) -->
+      <div class="top-tier-group">
+        <span class="group-label">TARGET TRAP</span>
+        <div class="tier-strip" id="tier-select">
+          <button class="tier-pill" data-tier="200">200 <small>KM/H</small></button>
+          <button class="tier-pill active" data-tier="300">300 <small>KM/H</small></button>
+          <button class="tier-pill" data-tier="400">400 <small>KM/H</small></button>
+          <button class="tier-pill" data-tier="500">500 <small>KM/H</small></button>
+          <button class="tier-pill" data-tier="600">600 <small>KM/H</small></button>
+        </div>
+      </div>
+
+      <!-- Discipline Toggle -->
+      <div class="mode-strip" id="mode-select">
+        <button class="mode-pill active" data-mode="braking" title="Auto-launch to trap speed, then use SPACEBAR to stop before the barrier">
+          0–X–0 BRAKE TEST
+        </button>
+        <button class="mode-pill" data-mode="breakthrough" title="Full kinetic energy crash test against the barrier">
+          WALL BREACH
+        </button>
+      </div>
+
+      <!-- Utility Controls -->
+      <div class="top-utils">
+        <button id="btn-daily" class="util-btn accent" title="Seeded daily Canadian proving-ground run">DAILY RUN</button>
+        <button id="btn-access-pill" class="util-btn ok" title="Build & access status">OPEN DEV BUILD</button>
+        <button id="btn-quality" class="util-btn" title="Graphics preset">GFX: HIGH</button>
+        <button id="btn-audio" class="util-btn" title="Toggle procedural audio">SFX: ON</button>
+        <button id="btn-master-trigger" class="util-btn subtle" title="Developer & Master Sandbox (Ctrl+Shift+M)">MASTER</button>
+      </div>
+    </header>
+
+    <!-- FULL-BLEED 3D SHOWROOM & RACE ENGINEER GARAGE -->
+    <main id="garage">
+      <!-- Left Diegetic Engineering Dossier & Tire/Brake Mechanics -->
+      <aside id="eng-panel" class="hud-frame">
+        <div class="car-header">
+          <div class="car-kicker" id="spot-make-year">2015 FERRARI · 4.5L NA V8</div>
+          <h1 id="spot-name">458 ITALIA COUPE</h1>
+          <p id="spot-blurb" class="car-blurb"></p>
+        </div>
+
+        <!-- Authentic Mechanical Dimensions, Weight & Hardware -->
+        <div class="dossier-grid">
+          <div class="d-cell">
+            <span>CURB / RUN MASS</span>
+            <strong id="spec-weight">1,485 kg</strong>
+            <small id="spec-balance">42% F / 58% R Balance</small>
+          </div>
+          <div class="d-cell">
+            <span>L × W × H (MM)</span>
+            <strong id="spec-dims">4527 × 1937 × 1213</strong>
+            <small id="spec-wb-cg">WB 2650 · CG 445 mm</small>
+          </div>
+          <div class="d-cell">
+            <span>OUTPUT &amp; AERO</span>
+            <strong id="spec-power">562 hp · RWD</strong>
+            <small id="spec-aero">0.33 Cd · Downforce</small>
+          </div>
+          <div class="d-cell">
+            <span>BRAKE HARDWARE</span>
+            <strong id="spec-rotors">398 mm Brembo CCM</strong>
+            <small id="spec-fade">Fade Limit 1,040°C</small>
+          </div>
+          <div class="d-cell wide">
+            <span>FACTORY TIRE FITMENT</span>
+            <strong id="spec-tiresize">235/35ZR20 F · 295/35ZR20 R</strong>
+          </div>
+        </div>
+
+        <!-- Interactive Tire Pressure (PSI) vs Optimal Road PSI Calibrator -->
+        <div class="mech-box">
+          <div class="mech-head">
+            <div>
+              <span class="sec-tag">TIRE PRESSURE MECHANICS</span>
+              <strong id="psi-current-val" class="mono-big">32.0 PSI</strong>
+            </div>
+            <div class="psi-right">
+              <span id="psi-optimal-badge" class="status-tag ok">OPT: 32.5 PSI</span>
+              <button id="btn-psi-optimal" class="mini-action" title="Snap tire pressure to optimal PSI for current road temperature, wetness & load">
+                SET OPTIMAL
+              </button>
+            </div>
+          </div>
+          <div class="psi-slider-row">
+            <button id="btn-psi-minus" class="step-btn" aria-label="Decrease PSI">−</button>
+            <input id="tune-psi" type="range" min="20" max="48" step="0.5" value="32" />
+            <button id="btn-psi-plus" class="step-btn" aria-label="Increase PSI">+</button>
+          </div>
+          <div class="psi-metrics">
+            <span>PATCH GRIP <b id="psi-patch-val">100%</b></span>
+            <span>LOCKUP AT <b id="psi-lock-val">90%</b></span>
+            <span>HYDROPLANE <b id="psi-hydro-val">94 km/h</b></span>
+          </div>
+        </div>
+
+        <!-- Interactive Brake System, Tire Compound, ABS & Load -->
+        <div class="mech-box compact">
+          <div class="pill-group-row">
+            <span class="sec-tag">BRAKE ASSIST</span>
+            <div class="choice-pills" id="abs-pills">
+              <button class="cpill active" data-abs="off">RAW PRO (SPACEBAR THRESHOLD)</button>
+              <button class="cpill" data-abs="on">ABS ON</button>
+            </div>
+          </div>
+
+          <div class="pill-group-row">
+            <span class="sec-tag">TIRE COMPOUND</span>
+            <div class="choice-pills" id="tire-pills">
+              <button class="cpill active" data-tire="oem_summer">SUMMER 4S</button>
+              <button class="cpill" data-tire="allweather">ALL-WEATHER</button>
+              <button class="cpill" data-tire="studded_winter">STUD WINTER</button>
+              <button class="cpill" data-tire="r_slick">TROFEO SLICK</button>
+            </div>
+          </div>
+
+          <div class="pill-group-row">
+            <span class="sec-tag">ROTOR PACKAGE</span>
+            <div class="choice-pills" id="brake-pills">
+              <button class="cpill" data-brake="oem_iron">IRON 540°C</button>
+              <button class="cpill" data-brake="slotted_track">SLOTTED 690°C</button>
+              <button class="cpill active" data-brake="carbon_ceramic">CARBON 1040°C</button>
+            </div>
+          </div>
+
+          <div class="cargo-row">
+            <div class="cargo-head">
+              <span class="sec-tag">CARGO / BALLAST LOAD: <b id="tune-ballast-val">+0 kg</b></span>
+              <button id="btn-tune-reset" class="text-reset">RESET FACTORY</button>
+            </div>
+            <input id="tune-ballast" type="range" min="0" max="400" step="25" value="0" />
+          </div>
+        </div>
+
+        <!-- Live Analytical Stopping Distance vs Braking Zone Feasibility -->
+        <div class="feasibility-box">
+          <div class="feas-top">
+            <span>EST. STOP FROM <b id="pred-speed-lbl">300</b>: <strong id="pred-stop-val">224 m</strong></span>
+            <span id="zone-len-val">345 m ZONE</span>
+          </div>
+          <div class="feas-track">
+            <div id="pred-bar-fill" class="feas-fill"></div>
+          </div>
+          <div id="pred-verdict-tag" class="feas-tag ok">FEASIBLE · 121 m REACTION WINDOW</div>
+        </div>
+      </aside>
+
+      <!-- Center Unobstructed 3D Showroom Camera Hint -->
+      <div id="orbit-hint">DRAG TO ORBIT 3D CAR · SCROLL ZOOM</div>
+
+      <!-- Right Compact Canadian Proving-Ground Corridor Selector -->
+      <aside id="corridor-panel" class="hud-frame">
+        <div class="corr-head">
+          <span class="sec-tag">CANADIAN HIGHWAY CORRIDOR</span>
+        </div>
+        <div id="biome-select" class="corridor-list"></div>
+      </aside>
+
+      <!-- Bottom Dock: GT7 Vehicle Carousel + Giant Skewed START Button -->
+      <section id="showroom-dock">
+        <div class="fleet-tray hud-frame">
+          <div class="tray-bar">
+            <div class="cat-tabs" id="cat-tabs">
+              <button class="cat-tab active" data-cat="all">ALL (9)</button>
+              <button class="cat-tab" data-cat="supercar">SUPERCARS</button>
+              <button class="cat-tab" data-cat="coupe">COUPE</button>
+              <button class="cat-tab" data-cat="ev">HYPER EV</button>
+              <button class="cat-tab" data-cat="suv">4×4 SUV</button>
+              <button class="cat-tab" data-cat="heavy">36T HEAVY RIG</button>
+            </div>
+            <span class="tray-tip">SELECT REAL 3D VEHICLE</span>
+          </div>
+          <div id="vehicle-list" class="car-carousel"></div>
+        </div>
+
+        <button id="btn-start-run" class="start-trigger">
+          <span class="start-kicker">PRESS [ENTER] OR CLICK</span>
+          <strong id="start-btn-title">START 300 KM/H RUN</strong>
+          <small id="start-btn-sub">AUTO-LAUNCHES · USE [SPACEBAR] TO BRAKE</small>
+        </button>
+      </section>
+    </main>
+
+    <!-- IN-RUN F1 25 / GT7 BROADCAST TELEMETRY HUD -->
+    <section id="hud" hidden>
+      <!-- Top-Center Broadcast Phase & Wall Countdown Tower -->
+      <div class="hud-tower">
+        <div class="tower-main hud-frame">
+          <div class="tower-left">
+            <span id="hud-phase-tag" class="phase-pill launch">AUTO-LAUNCH · FULL THROTTLE</span>
+            <span id="hud-cond-line" class="tower-sub">14°C DRY · FERRARI 458 ITALIA</span>
+          </div>
+          <div class="tower-center">
+            <strong id="hud-dist-big">225 m</strong>
+            <small id="hud-dist-lbl">TO RADAR GATE</small>
+          </div>
+          <div class="tower-right">
+            <span class="radar-lbl">RADAR TRAP</span>
+            <strong id="hud-radar-badge">TARGET 300</strong>
+          </div>
+        </div>
+        <div class="tower-actions">
+          <button id="btn-hud-cam" class="util-btn">CAM: CHASE [C]</button>
+          <button id="btn-hud-slowmo" class="util-btn">SLOW-MO [T]</button>
+          <button id="btn-hud-restart" class="util-btn">RETRY [R]</button>
+          <button id="btn-hud-garage" class="util-btn">GARAGE</button>
+        </div>
+      </div>
+
+      <!-- High-Priority Center Telemetry Callout -->
+      <div id="hud-alert" class="hud-alert" hidden></div>
+
+      <!-- Bottom-Left 4-Corner Tire Temp, Lockup & Glowing Brake Rotor Schematic -->
+      <div class="hud-schematic hud-frame">
+        <div class="schem-title">4-CORNER TIRE &amp; ROTOR THERMALS</div>
+        <div class="car-diagram">
+          <div class="chassis-outline"></div>
+          <div class="wheel-node fl" id="wheel-fl">
+            <span class="w-pos">FL</span>
+            <strong class="w-temp" id="wt-fl">42°</strong>
+            <div class="rotor-bar"><div class="r-fill" id="rf-fl"></div></div>
+          </div>
+          <div class="wheel-node fr" id="wheel-fr">
+            <span class="w-pos">FR</span>
+            <strong class="w-temp" id="wt-fr">42°</strong>
+            <div class="rotor-bar"><div class="r-fill" id="rf-fr"></div></div>
+          </div>
+          <div class="wheel-node rl" id="wheel-rl">
+            <span class="w-pos">RL</span>
+            <strong class="w-temp" id="wt-rl">40°</strong>
+            <div class="rotor-bar"><div class="r-fill" id="rf-rl"></div></div>
+          </div>
+          <div class="wheel-node rr" id="wheel-rr">
+            <span class="w-pos">RR</span>
+            <strong class="w-temp" id="wt-rr">40°</strong>
+            <div class="rotor-bar"><div class="r-fill" id="rf-rr"></div></div>
+          </div>
+        </div>
+        <div class="schem-footer">
+          <div><span>HOT PSI</span><strong id="hud-live-psi">32.5</strong></div>
+          <div><span>PATCH</span><strong id="hud-live-patch">100%</strong></div>
+          <div><span>ROTOR</span><strong id="hud-live-rotor">55°C</strong></div>
+          <div><span>BITE</span><strong id="hud-live-fade">100%</strong></div>
+        </div>
+      </div>
+
+      <!-- Bottom-Center Hero Widget: [SPACEBAR] HYDRAULIC BRAKE & THRESHOLD LOCKUP METER -->
+      <div id="brake-pedal-zone" class="hud-brake-center hud-frame">
+        <div class="brake-gauge-head">
+          <span class="bg-label">HYDRAULIC BRAKE PRESSURE</span>
+          <strong id="brake-status-callout" class="bg-callout">AUTO-ACCELERATING TO TRAP SPEED…</strong>
+          <span id="brake-pct-val" class="bg-pct">0%</span>
+        </div>
+
+        <div class="threshold-track">
+          <div id="opt-zone-band" class="opt-band" title="Optimal Peak-Grip Threshold Window">
+            <span>OPTIMAL GRIP</span>
+          </div>
+          <div id="lock-zone-band" class="lock-band" title="Wheel Lockup Danger Zone">
+            <span>LOCKUP</span>
+          </div>
+          <div id="brake-fill-bar" class="brake-fill"></div>
+          <div id="brake-needle" class="brake-needle"></div>
+        </div>
+
+        <button id="btn-touch-brake" class="spacebar-pedal" type="button">
+          <span class="keycap">SPACEBAR</span>
+          <strong>HOLD &amp; FEATHER TO THRESHOLD BRAKE</strong>
+          <small>A / D COUNTER-STEER</small>
+        </button>
+      </div>
+
+      <!-- Bottom-Right F1 Shift LEDs, Gear, Giant Speed & Decel G-Force -->
+      <div class="hud-cluster hud-frame">
+        <div class="shift-leds" id="shift-leds">
+          <i></i><i></i><i></i><i></i>
+          <i></i><i></i><i></i><i></i>
+          <i></i><i></i><i></i><i></i>
+        </div>
+        <div class="cluster-main">
+          <div class="gear-badge" id="hud-gear">1</div>
+          <div class="speed-hero">
+            <strong id="hud-speed">0</strong>
+            <span>KM/H</span>
+          </div>
+        </div>
+        <div class="cluster-sub">
+          <span id="hud-rpm">1,050 RPM</span>
+          <strong id="hud-gforce">+0.00 G</strong>
+        </div>
+        <div class="cluster-pills">
+          <span id="pill-abs" class="cp-tag">RAW PRO</span>
+          <span id="pill-air" class="cp-tag">AIRBRAKE</span>
+          <span id="pill-chute" class="cp-tag">CHUTE</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- POST-RUN PHOTO FINISH & MECHANICAL BREAKDOWN -->
+    <section id="verdict" class="modal-backdrop" hidden>
+      <div class="verdict-panel hud-frame">
+        <div class="v-top-row">
+          <div id="v-rank" class="rank-emblem rank-s">S</div>
+          <div class="v-headings">
+            <span class="verdict-kicker" id="v-kicker">TRAP 300 · ONTARIO BOREAL</span>
+            <h2 id="v-title">PERFECT THRESHOLD STOP</h2>
+            <div id="v-margin-hero" class="margin-banner">STOPPED 6.42 m BEFORE BARRIER</div>
+          </div>
+        </div>
+
+        <p id="v-engineer-note" class="engineer-note"></p>
+
+        <div class="verdict-grid">
+          <div class="vstat"><span>RADAR SPEED</span><strong id="v-radar">—</strong></div>
+          <div class="vstat"><span>BRAKE POINT</span><strong id="v-brakepoint">—</strong></div>
+          <div class="vstat"><span>STOPPING DIST</span><strong id="v-stopdist">—</strong></div>
+          <div class="vstat"><span>PEAK DECEL</span><strong id="v-decel">—</strong></div>
+          <div class="vstat"><span>TIRE PSI / PATCH</span><strong id="v-psi">—</strong></div>
+          <div class="vstat"><span>OPT vs LOCKUP</span><strong id="v-lockup">—</strong></div>
+          <div class="vstat"><span>PEAK ROTOR TEMP</span><strong id="v-rotor">—</strong></div>
+          <div class="vstat"><span>RUN MASS &amp; BAL</span><strong id="v-mass">—</strong></div>
+        </div>
+
+        <div id="v-grace-note" class="grace-banner" hidden>
+          Your 15-minute daily free session completed cleanly after this run.
+        </div>
+
+        <div class="verdict-actions">
+          <button id="btn-again" class="btn-cta">RUN AGAIN [ENTER / R]</button>
+          <button id="btn-verdict-tune" class="btn-sec">ADJUST PSI &amp; BRAKES</button>
+          <button id="btn-replay" class="btn-sec">INSTANT REPLAY</button>
+          <button id="btn-clip" class="btn-sec">SAVE VIDEO CLIP</button>
+          <button id="btn-share" class="btn-sec">COPY CHALLENGE LINK</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- MASTER ACCOUNT & DEV SANDBOX MODAL (Ctrl+Shift+M) -->
+    <section id="master-modal" class="modal-backdrop" hidden>
+      <div class="modal-box hud-frame">
+        <div class="modal-head">
+          <h3>MASTER ACCOUNT &amp; SANDBOX</h3>
+          <button id="btn-master-close" class="text-reset">CLOSE</button>
+        </div>
+        <div id="master-login-view">
+          <p class="modal-copy">Server-verified Master access (scrypt + HttpOnly session). Unlocks all vehicles, speeds, corridors &amp; unlimited playtime.</p>
+          <input id="master-pass" class="text-input" type="password" placeholder="Enter Master Passphrase" autocomplete="current-password" />
+          <p id="master-err" class="err-msg" hidden></p>
+          <button id="btn-master-submit" class="btn-cta full">AUTHENTICATE MASTER</button>
+        </div>
+        <div id="master-active-view" hidden>
+          <p class="ok-msg" id="master-status-text">MASTER ACCESS ACTIVE · ALL FEATURES UNLOCKED</p>
+          <label class="chk-row"><input type="checkbox" id="master-preview-free" /> Preview Post-Launch 15-Min Free Tier UX</label>
+          <div class="surface-override">
+            <span class="sec-tag">OVERRIDE ASPHALT SURFACE</span>
+            <div class="choice-pills" id="master-surface-pills">
+              <button class="cpill active" data-surf="">BIOME DEFAULT</button>
+              <button class="cpill" data-surf="dry">DRY (1.0)</button>
+              <button class="cpill" data-surf="wet">RAIN WET</button>
+              <button class="cpill" data-surf="snow">SNOW</button>
+              <button class="cpill" data-surf="ice">BLACK ICE</button>
+            </div>
+          </div>
+          <div class="modal-actions">
+            <button id="btn-master-open-upgrade" class="btn-sec">PREVIEW PRO PLANS</button>
+            <button id="btn-master-logout" class="btn-sec">SIGN OUT</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- PRO UPGRADE MODAL (Disabled pre-launch while PAYWALL_ENABLED=false) -->
+    <section id="upgrade-modal" class="modal-backdrop" hidden>
+      <div class="modal-box wide hud-frame">
+        <div class="modal-head">
+          <h3>TRAP 300 PRO PASS</h3>
+          <button id="btn-upgrade-close" class="text-reset">CLOSE</button>
+        </div>
+        <p class="modal-copy" id="upgrade-subtitle">
+          Play 15 active minutes free every day — or unlock unlimited runs across all speeds, corridors, and vehicles.
+        </p>
+        <div class="plan-grid">
+          <div class="plan-card">
+            <span class="plan-tag">MONTHLY</span>
+            <h4>Pro Pass</h4>
+            <div class="price">$9.99<small>/mo</small></div>
+            <ul>
+              <li>Unlimited daily runs</li>
+              <li>All 9 real 3D vehicles</li>
+              <li>Trap 200 to 600 km/h</li>
+              <li>Full Tire PSI &amp; Rotor Lab</li>
+            </ul>
+            <button class="btn-sec btn-checkout" data-plan="pro_monthly">SELECT MONTHLY</button>
+          </div>
+          <div class="plan-card featured">
+            <span class="plan-tag">ANNUAL · SAVE 33%</span>
+            <h4>Pro Annual</h4>
+            <div class="price">$79.99<small>/yr</small></div>
+            <ul>
+              <li>Everything in Pro Monthly</li>
+              <li>60fps replay video exports</li>
+              <li>Global seeded leaderboards</li>
+              <li>Cancel anytime</li>
+            </ul>
+            <button class="btn-cta btn-checkout" data-plan="pro_annual">SELECT ANNUAL</button>
+          </div>
+          <div class="plan-card">
+            <span class="plan-tag">FOUNDER EDITION</span>
+            <h4>Forever Pass</h4>
+            <div class="price">$29.99<small> once</small></div>
+            <ul>
+              <li>One-time purchase, own forever</li>
+              <li>All future Canadian corridors</li>
+              <li>Founder telemetry emblem</li>
+              <li>Instant activation</li>
+            </ul>
+            <button class="btn-sec btn-checkout" data-plan="founder_forever">CLAIM FOREVER PASS</button>
+          </div>
+        </div>
+        <p id="upgrade-err" class="err-msg" hidden></p>
+      </div>
+    </section>
+
+    <!-- WebGL Context Recovery Toast -->
+    <div id="context-lost" class="modal-backdrop" hidden>
+      <div class="modal-box hud-frame">
+        <h3>GRAPHICS DRIVER RESET</h3>
+        <p class="modal-copy">Restoring 3D highway &amp; vehicle assets…</p>
+      </div>
+    </div>
+
+  </body>
+</html>
